@@ -63,9 +63,10 @@ has a JavaScript bot check), so the website works from a **snapshot**:
   then downloads result pages as plain HTML with the browser's cookie and reads the listings
   from the structured data each page embeds (`__NEXT_DATA__`): price, earlier price, year, km,
   range, fuel, gearbox, location and photos. A search returns 30 listings per page (no page
-  size can be chosen) and stops at about 100 pages, so it is split into slices of fewer than
-  3,000 listings: per brand, and per model for big brands. It logs how many of Bilbasen's
-  total it reached. It carries over first-seen dates and earlier prices from the previous
+  size can be chosen) and stops at about 100 pages (~3,000 listings), so it is split per brand
+  (from Bilbasen's own brand filter). Brands of up to 6,000 cars are read twice, sorted by
+  price both ways; bigger ones per model too. Pages are fetched 3 at a time. It logs how many
+  of Bilbasen's total it reached (first full run: 95.7% before these changes). It carries over first-seen dates and earlier prices from the previous
   data, so the site can mark new cars and price drops. `scraper/discover.mjs`
   (`discover.yml`, run by hand) is the investigation these choices came from.
 - `site/` is a static page (`index.html`, `app.mjs`) that loads that file and filters and

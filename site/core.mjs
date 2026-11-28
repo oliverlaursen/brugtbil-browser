@@ -381,8 +381,21 @@ export function searchDataFromHtml(html) {
     ?? props?.dehydratedState?.queries?.[0]?.state?.data;
   if (!data?.listings) return null;
   const links = (props.seoContent?.seoSiloParagraphs || []).flatMap((p) => p.links || []).map((l) => l.absoluteUrl);
-  return { listings: data.listings, hits: data.hits ?? null, links };
+  // Brand names from the "Mærke" filter (key "Make") anywhere in the filter tree.
+  const makes = [];
+  const walk = (x) => {
+    if (Array.isArray(x)) return x.forEach(walk);
+    if (!x || typeof x !== "object") return;
+    if (x.key === "Make" && Array.isArray(x.optionValues)) makes.push(...x.optionValues.map((o) => o.name || o.value).filter(Boolean));
+    if (x.filterOptions) walk(x.filterOptions);
+  };
+  walk(data.filterOptions);
+  return { listings: data.listings, hits: data.hits ?? null, links, makes };
 }
+
+/** Bilbasen's URL slug for a brand name: "Land Rover" -> "land-rover", "Citroën" -> "citron". */
+export const makeSlug = (name) =>
+  String(name).toLowerCase().trim().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "").replace(/-+/g, "-").replace(/^-|-$/g, "");
 
 const num = (s) => { const d = String(s ?? "").replace(/\D/g, ""); return d ? parseInt(d, 10) : null; };
 const prop = (l, k) => l.properties?.[k]?.displayTextLong ?? l.properties?.[k]?.displayTextShort ?? null;

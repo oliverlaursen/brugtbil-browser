@@ -9,8 +9,10 @@
 //    gearbox, location and photos (marked Picture or DealerLogo).
 //  - A search shows 30 listings per page and no page size can be chosen. A search also stops
 //    at about 100 pages (~3,000 listings): deeper pages repeat the last one. So the search is
-//    split into slices of fewer than 3,000: one per brand, and per model for big brands. The
-//    brand and model links come from the links Bilbasen puts on its own pages.
+//    split into slices: one per brand (brands from Bilbasen's own "Mærke" filter and links).
+//    A slice of up to 6,000 cars is read twice, sorted by price cheapest-first and dearest-
+//    first, so the two 3,000-car halves meet. Bigger brands are split per model as well.
+//  - Pages are downloaded CONCURRENCY at a time (default 3).
 //  - If OUT already holds the previously published data, it carries over when each listing
 //    was first seen and earlier prices (for "new" and "price drop" marks on the site).
 //
@@ -20,7 +22,7 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { searchDataFromHtml, fromNextListing, group, hasRealPhoto, modelKey,
+import { searchDataFromHtml, fromNextListing, makeSlug, group, hasRealPhoto, modelKey,
   fromRows, toRow, withHistory, modelNames, DATA_VERSION } from "../site/core.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -29,12 +31,15 @@ const OUT = process.env.OUT || path.join(here, "..", "site", "data", "listings.j
 const PAUSE_MS = parseInt(process.env.PAUSE_MS || "300", 10);
 const MAX_SLICES = parseInt(process.env.MAX_SLICES || "100000", 10);
 const MAX_PHOTO_LOOKUPS = parseInt(process.env.MAX_PHOTO_LOOKUPS || "60", 10);
+const CONCURRENCY = parseInt(process.env.CONCURRENCY || "3", 10);
 const PER_PAGE = 30;
-const MAX_PAGES = 100; // Bilbasen repeats the last page after this
+const MAX_PAGES = parseInt(process.env.MAX_PAGES || "100", 10); // Bilbasen repeats the last page after this
 const QS = "includeengroscvr=true&includeleasing=false";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const searchUrl = (p, page = 1) => `${BASE}/brugt/bil${p ? "/" + p : ""}?${QS}${page > 1 ? `&page=${page}` : ""}`;
+const SORTS = { asc: "&sortby=price&sortorder=asc", desc: "&sortby=price&sortorder=desc" };
+const searchUrl = (p, page = 1, sort = "") =>
+  `${BASE}/brugt/bil${p ? "/" + p : ""}?${QS}${sort ? SORTS[sort] : ""}${page > 1 ? `&page=${page}` : ""}`;
 const started = Date.now();
 const mins = () => ((Date.now() - started) / 60000).toFixed(1);
 
@@ -85,20 +90,39 @@ const add = (data) => {
   return added;
 };
 
-/** Reads every page of one search slice ("" = all cars, "vw", "vw/golf"). */
-async function readSlice(slice, first) {
+/** Reads every page of one search slice ("" = all cars, "vw", "vw/golf"), optionally price-sorted. */
+async function readSlice(slice, first, sort = "") {
   const pages = Math.min(MAX_PAGES, Math.ceil((first.hits ?? 0) / PER_PAGE));
   let added = add(first);
   let last = first.listings.map((l) => l.externalId).join();
-  for (let n = 2; n <= pages; n++) {
-    const data = await fetchSearch(searchUrl(slice, n));
-    if (!data || !data.listings.length) break;
-    const ids = data.listings.map((l) => l.externalId).join();
-    if (ids === last) break; // Bilbasen repeats the last page past the end
-    last = ids;
-    added += add(data);
+  for (let n = 2; n <= pages; n += CONCURRENCY) {
+    const batch = [];
+    for (let k = n; k < n + CONCURRENCY && k <= pages; k++) batch.push(k);
+    const results = await Promise.all(batch.map((k) => fetchSearch(searchUrl(slice, k, sort))));
+    for (const data of results) {
+      if (!data || !data.listings.length) return added;
+      const ids = data.listings.map((l) => l.externalId).join();
+      if (ids === last) return added; // Bilbasen repeats the last page past the end
+      last = ids;
+      added += add(data);
+    }
   }
   return added;
+}
+
+/**
+ * Reads a slice completely if it can: one pass up to 3,000 cars, two price-sorted passes up
+ * to 6,000. Returns false if the slice is bigger and has to be split further.
+ */
+async function readWhole(slice, first) {
+  const limit = MAX_PAGES * PER_PAGE;
+  if ((first.hits ?? 0) <= limit) { await readSlice(slice, first); return true; }
+  if (first.hits > 2 * limit) return false;
+  for (const sort of ["asc", "desc"]) {
+    const f = await fetchSearch(searchUrl(slice, 1, sort));
+    if (f) await readSlice(slice, f, sort);
+  }
+  return true;
 }
 
 const pathOf = (url) => { try { return new URL(url).pathname.replace(/^\/brugt\/bil\/?/, "").replace(/\/$/, ""); } catch { return ""; } };
@@ -119,31 +143,46 @@ try {
   const root = await fetchSearch(searchUrl(""));
   if (!root) throw new Error("could not read Bilbasen's search page");
   total = root.hits;
-  const makes = [...new Set(root.links.map(pathOf).filter((p) => /^[a-z0-9-]+$/.test(p)))];
-  console.log(`Bilbasen lists ${total} cars; ${makes.length} brands linked from the search page`);
+  // Brands: Bilbasen's own "Mærke" filter, plus any brand linked from the page.
+  const makes = [...new Set([
+    ...root.makes.map(makeSlug),
+    ...root.links.map(pathOf).filter((p) => /^[a-z0-9-]+$/.test(p)),
+  ].filter(Boolean))];
+  console.log(`Bilbasen lists ${total} cars; ${makes.length} brands (${root.makes.length} in its brand filter)`);
 
   let slices = 0;
   for (const make of makes) {
     if (++slices > MAX_SLICES) break;
+    const before = all.size;
     const first = await fetchSearch(searchUrl(make));
-    if (!first) continue;
-    if ((first.hits ?? 0) <= MAX_PAGES * PER_PAGE) {
-      const added = await readSlice(make, first);
-      console.log(`${make}: ${first.hits} cars, ${added} new (${all.size} total, ${mins()} min)`);
-      continue;
+    if (!first) { console.log(`${make}: no search page`); continue; }
+    if (!first.hits) continue;
+    let how = "";
+    if (await readWhole(make, first)) how = first.hits > MAX_PAGES * PER_PAGE ? " (price-sorted both ways)" : "";
+    else {
+      // More than 6,000: per model, then the brand price-sorted for models without a link.
+      const models = [...new Set(first.links.map(pathOf).filter((p) => p.startsWith(make + "/") && p.split("/").length === 2))];
+      for (const m of models) {
+        const f = await fetchSearch(searchUrl(m));
+        if (f && f.hits && !(await readWhole(m, f))) console.log(`  ${m}: ${f.hits} cars, more than one search can reach`);
+      }
+      for (const sort of ["asc", "desc"]) {
+        const f = await fetchSearch(searchUrl(make, 1, sort));
+        if (f) await readSlice(make, f, sort);
+      }
+      how = ` (${models.length} models)`;
     }
-    // Too many for one search: read each model, then the brand's own pages for the rest.
-    const models = [...new Set(first.links.map(pathOf).filter((p) => p.startsWith(make + "/") && p.split("/").length === 2))];
-    let added = 0;
-    for (const m of models) {
-      const f = await fetchSearch(searchUrl(m));
-      if (f) added += await readSlice(m, f);
-    }
-    added += await readSlice(make, first);
-    console.log(`${make}: ${first.hits} cars over ${models.length} models, ${added} new (${all.size} total, ${mins()} min)`);
+    const got = all.size - before;
+    const flag = got < first.hits * 0.97 ? "  <-- incomplete" : "";
+    console.log(`${make}: ${first.hits} cars, ${got} new${how} (${all.size} total, ${mins()} min)${flag}`);
   }
   // Anything not reached through a brand (brands missing from the links).
-  const rest = await readSlice("", root);
+  // (the all-cars search, newest and price-sorted, picks up the odd car filed under no brand)
+  let rest = 0;
+  for (const sort of ["", "asc", "desc"]) {
+    const f = sort ? await fetchSearch(searchUrl("", 1, sort)) : root;
+    if (f) rest += await readSlice("", f, sort);
+  }
   console.log(`all-cars search: ${rest} new`);
   console.log(`read ${all.size} of ${total} listings (${(100 * all.size / (total || 1)).toFixed(1)}%) `
     + `with ${requests} requests in ${mins()} min`);

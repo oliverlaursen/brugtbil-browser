@@ -115,3 +115,13 @@ test("reads Bilbasen's embedded page data", () => {
   const [second] = withHistory([l], [first], "2026-11-02");
   assert.deepEqual([second.prevPrice, second.priceDropped], [249900, null]);
 });
+
+import { makeSlug } from "../site/core.mjs";
+
+test("brand list from Bilbasen's filter, as URL slugs", () => {
+  const html = `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps: {
+    dehydratedState: { queries: [{ queryKey: ["search"], state: { data: { listings: [], hits: 1,
+      filterOptions: [{ filterOptions: [{ key: "Category" }, { key: "Make", optionValues: [{ name: "Citroën" }, { name: "Land Rover" }] }] }] } } }] } } } })}</script>`;
+  assert.deepEqual(searchDataFromHtml(html).makes.map(makeSlug), ["citron", "land-rover"]);
+  assert.equal(makeSlug("Alfa Romeo"), "alfa-romeo");
+});
