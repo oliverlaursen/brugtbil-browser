@@ -59,12 +59,15 @@ The app also runs as a website on GitHub Pages: https://oliverlaursen.github.io/
 A web page can't read Bilbasen directly (browsers block cross-site reads and Bilbasen
 has a JavaScript bot check), so the website works from a **snapshot**:
 
-- `scraper/scrape.mjs` opens Bilbasen's search pages in a headless Chromium (Playwright),
-  reads listing cards and JSON-LD with the same extractor the app uses (`scraper/extract.js`),
-  and writes `site/data/listings.json`. It reads every result page (all ~27,000 listings),
-  one at a time with pauses, then looks up a photo for models that have none. It carries
-  over each listing's first-seen date and earlier price from the previous data, so the site
-  can mark new cars and price drops.
+- `scraper/scrape.mjs` passes Bilbasen's bot check once in a headless Chromium (Playwright),
+  then downloads result pages as plain HTML with the browser's cookie and reads the listings
+  from the structured data each page embeds (`__NEXT_DATA__`): price, earlier price, year, km,
+  range, fuel, gearbox, location and photos. A search returns 30 listings per page (no page
+  size can be chosen) and stops at about 100 pages, so it is split into slices of fewer than
+  3,000 listings: per brand, and per model for big brands. It logs how many of Bilbasen's
+  total it reached. It carries over first-seen dates and earlier prices from the previous
+  data, so the site can mark new cars and price drops. `scraper/discover.mjs`
+  (`discover.yml`, run by hand) is the investigation these choices came from.
 - `site/` is a static page (`index.html`, `app.mjs`) that loads that file and filters and
   groups it instantly in the browser. `site/core.mjs` holds the parsing and grouping logic,
   shared by the scraper and the page (a port of the app's ListingParser/Aggregator).

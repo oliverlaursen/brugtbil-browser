@@ -318,16 +318,18 @@ export function fromRows(data) {
  */
 export function withHistory(listings, previous, today) {
   const prev = new Map((previous || []).map((l) => [l.id, l]));
+  const first = !previous?.length;
   return listings.map((l) => {
     const p = prev.get(l.id);
-    if (!p) return { ...l, firstSeen: previous?.length ? today : null, prevPrice: null, priceDropped: null };
-    const dropped = p.price != null && l.price != null && l.price < p.price;
-    return {
-      ...l,
-      firstSeen: p.firstSeen ?? null,
-      prevPrice: dropped ? p.price : l.price === p.price ? p.prevPrice ?? null : null,
-      priceDropped: dropped ? today : l.price === p.price ? p.priceDropped ?? null : null,
-    };
+    // Earlier price: Bilbasen's own "original price", or a higher price we saw last time.
+    const sawDrop = p && p.price != null && l.price != null && l.price < p.price;
+    const prevPrice = l.originalPrice ?? (sawDrop ? p.price : l.price === p?.price ? p?.prevPrice ?? null : null);
+    // When it dropped: kept from last time if it is the same drop; today if new; unknown on the first run.
+    const priceDropped = prevPrice == null ? null
+      : p && p.prevPrice === prevPrice ? p.priceDropped ?? null
+      : first ? null : today;
+    const { originalPrice, ...rest } = l;
+    return { ...rest, firstSeen: p ? p.firstSeen ?? null : first ? null : today, prevPrice, priceDropped };
   });
 }
 
@@ -360,5 +362,50 @@ export function modelNames(listings) {
 
 export const isNew = (l, today, days = 3) =>
   !!l.firstSeen && (Date.parse(today) - Date.parse(l.firstSeen)) / 864e5 < days;
+/** Reduced price: Bilbasen's own "was" price (date unknown) or a drop we saw in the last [days]. */
 export const isDrop = (l, today, days = 7) =>
-  !!l.priceDropped && (Date.parse(today) - Date.parse(l.priceDropped)) / 864e5 < days;
+  l.prevPrice != null && (!l.priceDropped || (Date.parse(today) - Date.parse(l.priceDropped)) / 864e5 < days);
+
+// ---- Bilbasen's own page data (__NEXT_DATA__) -------------------------------------------
+
+/** The search result inside a results page's HTML: { listings, hits, links } or null. */
+export function searchDataFromHtml(html) {
+  const m = /<script id="__NEXT_DATA__" type="application\/json"[^>]*>([\s\S]*?)<\/script>/.exec(html);
+  if (!m) return null;
+  let props;
+  try { props = JSON.parse(m[1]).props.pageProps; } catch { return null; }
+  const data = props?.dehydratedState?.queries?.find((q) => q.queryKey?.[0] === "search")?.state?.data
+    ?? props?.dehydratedState?.queries?.[0]?.state?.data;
+  if (!data?.listings) return null;
+  const links = (props.seoContent?.seoSiloParagraphs || []).flatMap((p) => p.links || []).map((l) => l.absoluteUrl);
+  return { listings: data.listings, hits: data.hits ?? null, links };
+}
+
+const num = (s) => { const d = String(s ?? "").replace(/\D/g, ""); return d ? parseInt(d, 10) : null; };
+const prop = (l, k) => l.properties?.[k]?.displayTextLong ?? l.properties?.[k]?.displayTextShort ?? null;
+
+/** One listing from Bilbasen's structured data (see searchDataFromHtml). */
+export function fromNextListing(n) {
+  const u = parseListingUrl(n.uri);
+  if (!u) return null;
+  const pictures = (n.media || []).filter((m) => m.mediaType === "Picture" && m.url).map((m) => m.url);
+  const reg = prop(n, "firstregistrationdate") || "";
+  const ym = /(?:^|\D)((?:19|20)\d{2})\b/.exec(reg);
+  const detailText = (n.details || []).map((d) => d.displayText).join("\n");
+  const fuelText = prop(n, "fueltype") || detailText;
+  const price = n.price?.price ?? null;
+  const original = n.price?.originalPrice ?? null;
+  return {
+    id: String(n.externalId ?? u.id), make: u.make, model: u.model, variantSlug: u.variantSlug,
+    variant: n.variant || "", title: [n.make, n.model].filter(Boolean).join(" "),
+    price, year: ym ? parseInt(ym[1], 10) : parseYear(detailText),
+    km: num(prop(n, "mileage")) ?? parseKm(detailText),
+    range: num(prop(n, "electricmotorrange")) ?? parseRange(detailText),
+    fuel: parseFuel(fuelText) ?? parseFuel(detailText),
+    gear: parseGear(prop(n, "geartype") || "") ?? parseGear(detailText + "\n" + (n.variant || "")),
+    img: pictures.find((x) => !isSvg(x)) ?? null, imgCount: pictures.length,
+    city: n.location?.city ?? null, region: n.location?.region ?? null,
+    // Bilbasen shows the earlier price of a reduced car; history fills in when it dropped.
+    originalPrice: original != null && price != null && original > price ? original : null,
+  };
+}

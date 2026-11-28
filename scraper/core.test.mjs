@@ -86,3 +86,32 @@ test("history: new listings and price drops carry over between runs", () => {
   assert.ok(JSON.stringify(data.rows).includes('"@abc.jpeg'));
   assert.equal(fromRows(data)[0].img, third[0].img);
 });
+
+import { searchDataFromHtml, fromNextListing } from "../site/core.mjs";
+
+test("reads Bilbasen's embedded page data", () => {
+  const n = { externalId: 7030228, uri: "https://www.bilbasen.dk/brugt/bil/mg/hs/15-phev-comfort-5d/7030228",
+    media: [{ mediaType: "Picture", url: "https://billeder.bilbasen.dk/bilinfo/a.jpeg?class=S640X640" },
+            { mediaType: "DealerLogo", url: "https://billeder.bilbasen.dk/bilinfo/logo.jpeg?class=S400X400" }],
+    price: { price: 239900, originalPrice: 249900 }, make: "MG", model: "HS", variant: "1,5 PHEV Comfort 5d",
+    location: { city: "Valby", region: "København" },
+    details: [{ displayText: "6/2026" }, { displayText: "6.500 km" }, { displayText: "100 km rækkevidde" }, { displayText: "Plug-in" }],
+    properties: { firstregistrationdate: { displayTextLong: "6/2026" }, mileage: { displayTextLong: "6.500 km" },
+      electricmotorrange: { displayTextLong: "Rækkevidde 100 km" }, geartype: { displayTextLong: "Automatisk gear" },
+      fueltype: { displayTextLong: "Plug-in" } } };
+  const html = `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps: {
+    dehydratedState: { queries: [{ queryKey: ["search", { page: 1 }], state: { data: { listings: [n], hits: 44324 } } }] },
+    seoContent: { seoSiloParagraphs: [{ links: [{ absoluteUrl: "https://www.bilbasen.dk/brugt/bil/vw" }] }] } } } })}</script>`;
+  const d = searchDataFromHtml(html);
+  assert.equal(d.hits, 44324);
+  assert.deepEqual(d.links, ["https://www.bilbasen.dk/brugt/bil/vw"]);
+  const l = fromNextListing(d.listings[0]);
+  assert.deepEqual([l.id, l.make, l.model, l.price, l.year, l.km, l.range, l.fuel, l.gear, l.imgCount, l.city, l.region, l.originalPrice, l.title],
+    ["7030228", "mg", "hs", 239900, 2026, 6500, 100, "plugin", "auto", 1, "Valby", "København", 249900, "MG HS"]);
+  assert.equal(searchDataFromHtml("<html>bot check</html>"), null);
+  // Bilbasen's own earlier price shows as a drop; its date is only known from the next run on.
+  const [first] = withHistory([l], null, "2026-11-01");
+  assert.deepEqual([first.prevPrice, first.priceDropped], [249900, null]);
+  const [second] = withHistory([l], [first], "2026-11-02");
+  assert.deepEqual([second.prevPrice, second.priceDropped], [249900, null]);
+});

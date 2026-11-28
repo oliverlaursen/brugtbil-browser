@@ -86,7 +86,7 @@ function chip(container, type, name, value, label) {
   container.append(l);
 }
 Object.entries(FUELS).forEach(([v, label]) => chip($("#fuels"), "checkbox", "fuel", v, label));
-const ONLY = { fav: "★ Favoritter", new: "Nye (3 dage)", drop: "Prisfald (7 dage)" };
+const ONLY = { fav: "★ Favoritter", new: "Nye (3 dage)", drop: "Nedsat pris" };
 Object.entries(ONLY).forEach(([v, label]) => chip($("#only"), "checkbox", "only", v, label));
 chip($("#gears"), "radio", "gear", "", "Alle");
 Object.entries(GEARS).forEach(([v, label]) => chip($("#gears"), "radio", "gear", v, label));
@@ -221,7 +221,7 @@ function starButton(on, label, onToggle) {
 function badges(nNew, nDrop, one) {
   const box = el("span", "badges");
   if (nNew) box.append(el("span", "badge new", one ? "Ny" : `${nNew} ${nNew === 1 ? "ny" : "nye"}`));
-  if (nDrop) box.append(el("span", "badge drop", one ? "Prisfald" : `${nDrop} prisfald`));
+  if (nDrop) box.append(el("span", "badge drop", one ? "Nedsat" : `${nDrop} nedsat`));
   return nNew || nDrop ? box : null;
 }
 
