@@ -210,4 +210,43 @@ else {
   log("url now:", page.url());
 }
 
+// ---- 7. Fetch result pages as plain HTML (no rendering) and read __NEXT_DATA__ ---------
+log("\n=== 7. Plain HTML fetch of result pages ===");
+const listingsOf = (html) => {
+  const m = /<script id="__NEXT_DATA__" type="application\/json"[^>]*>([\s\S]*?)<\/script>/.exec(html);
+  if (!m) return null;
+  const d = JSON.parse(m[1]).props.pageProps.dehydratedState.queries[0].state.data;
+  return { listings: d.listings, hits: d.hits, pagination: d.pagination };
+};
+for (const n of [3, 4, 100, 1000, 1478, 1600]) {
+  const url = `${SRP}&page=${n}`;
+  const t0 = Date.now();
+  // a) Playwright's request API: shares the browser's cookies, no page rendering
+  try {
+    const res = await context.request.get(url, { headers: { "accept-language": "da-DK" } });
+    const html = await res.text();
+    const r = listingsOf(html);
+    log(`request API page ${n}: ${res.status()} ${html.length} bytes ${Date.now() - t0} ms -> ${r ? `${r.listings.length} listings, ids ${r.listings.slice(0, 3).map((l) => l.externalId).join(",")}, pagination ${JSON.stringify(r.pagination)}` : "no __NEXT_DATA__ (" + html.slice(0, 120).replace(/\s+/g, " ") + ")"}`);
+  } catch (e) { log(`request API page ${n}: ${e.message}`); }
+  await sleep(1200);
+}
+// b) fetch() from inside the page
+const r = await page.evaluate(async (url) => {
+  const t0 = performance.now();
+  try { const res = await fetch(url, { credentials: "include" }); const t = await res.text(); return `${res.status} ${t.length} bytes ${Math.round(performance.now() - t0)} ms, has __NEXT_DATA__: ${t.includes("__NEXT_DATA__")}`; }
+  catch (e) { return String(e); }
+}, `${SRP}&page=5`);
+log("page fetch() page 5:", r);
+
+// ---- 8. Listing fields without the long description --------------------------------
+log("\n=== 8. Listing fields ===");
+try {
+  const res = await context.request.get(`${SRP}&page=6`);
+  const ls = listingsOf(await res.text()).listings;
+  for (const l of ls.slice(0, 3)) {
+    const { description, ...rest } = l;
+    log(JSON.stringify(rest).slice(0, 4000));
+  }
+} catch (e) { log("failed:", e.message); }
+
 await browser.close();
