@@ -39,8 +39,12 @@ const QS = "includeengroscvr=true&includeleasing=false";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SORTS = { asc: "&sortby=price&sortorder=asc", desc: "&sortby=price&sortorder=desc" };
-const searchUrl = (p, page = 1, sort = "") =>
-  `${BASE}/brugt/bil${p ? "/" + p : ""}?${QS}${sort ? SORTS[sort] : ""}${page > 1 ? `&page=${page}` : ""}`;
+// A slice is a path ("vw", "vw/golf") or, for brands without an address of their own, a
+// brand filter ("?make=Citroën").
+const searchUrl = (p, page = 1, sort = "") => {
+  const [path, filter] = p.startsWith("?") ? ["", "&" + p.slice(1)] : [p, ""];
+  return `${BASE}/brugt/bil${path ? "/" + path : ""}?${QS}${filter}${sort ? SORTS[sort] : ""}${page > 1 ? `&page=${page}` : ""}`;
+};
 const started = Date.now();
 const mins = () => ((Date.now() - started) / 60000).toFixed(1);
 
@@ -147,7 +151,8 @@ async function brandSearch(s, candidates, total) {
 }
 
 async function readBrand(s, make, total) {
-  const found = await brandSearch(s, make.candidates, total);
+  // Addresses first (they also list the brand's models); Bilbasen's brand filter as a fallback.
+  const found = await brandSearch(s, [...make.candidates, `?make=${encodeURIComponent(make.name)}`], total);
   if (!found) {
     console.log(`${make.name}: no page of its own on Bilbasen, tried ${make.candidates.join(", ")} (left to the all-cars search)`);
     return;
@@ -159,7 +164,8 @@ async function readBrand(s, make, total) {
   if (added == null) {
     // More than 6,000: per model, then the brand price-sorted for models without a link.
     added = 0;
-    const models = [...new Set(first.links.map(pathOf).filter((p) => p.startsWith(slug + "/") && p.split("/").length === 2))];
+    const models = slug.startsWith("?") ? []
+      : [...new Set(first.links.map(pathOf).filter((p) => p.startsWith(slug + "/") && p.split("/").length === 2))];
     for (const m of models) {
       const f = await s.fetch(searchUrl(m));
       if (!f || !f.hits) continue;
