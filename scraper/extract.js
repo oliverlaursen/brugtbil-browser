@@ -1,4 +1,4 @@
-// Same extractor the Android app runs in its WebView (ExtractorScript.kt).
+// Reads listing cards and JSON-LD from a rendered search page (used by discover.mjs).
 // Returns a JSON string: { cards, jsonld, challenge, title, url }.
 (function() {
   var idRe = /\/brugt\/bil\/[^\/]+\/[^\/]+\/(?:[^?#]*\/)?(\d{5,})\/?(?:[?#].*)?$/;
@@ -25,7 +25,7 @@
     var heading = el.querySelector('h1,h2,h3,h4');
     // Image URLs: exactly one entry per <img> element, in page order, so that
     // "picture number 2" means the 2nd image on the card. Images are not
-    // downloaded in the WebView and lazy-loading may only fill data-*
+    // downloaded by the scraper and lazy-loading may only fill data-*
     // attributes, so every likely attribute is checked.
     var images = [];
     function abs(u) {

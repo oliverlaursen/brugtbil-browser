@@ -1,7 +1,6 @@
 name: Website (GitHub Pages)
 
-# Publishes the website: the web version (with car data collected from Bilbasen
-# by scraper/scrape.mjs) and the Android download page with the newest APK.
+# Publishes the website (site/) with car data collected from Bilbasen by scraper/scrape.mjs.
 # Runs on every push to the default branch (reusing the published data) and twice a
 # day, or from the Actions tab, to refresh the data.
 # One-time setup: repo Settings → Pages → Source: "GitHub Actions".
@@ -28,18 +27,6 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Unit tests and APK
-        run: ./gradlew testDebugUnitTest assembleDebug
-      - name: Assemble site
-        run: |
-          cp app/build/outputs/apk/debug/app-debug.apk site/brugtbil-browser.apk
-          size=$(du -m site/brugtbil-browser.apk | cut -f1)
-          sed -i "s/{{VERSION}}/0.2.${GITHUB_RUN_NUMBER}/g; s/{{SIZE}}/${size} MB/g; s/{{DATE}}/$(date -u +%Y-%m-%d)/g" site/android.html
       - id: pages
         uses: actions/configure-pages@v5
       - name: Start from the currently published car data
@@ -51,9 +38,10 @@ jobs:
       # A push (code/page change) reuses the published data so it goes live in ~2 min;
       # the schedule and manual runs refresh the data from Bilbasen.
       - uses: actions/setup-node@v4
-        if: github.event_name != 'push'
         with:
           node-version: 22
+      - name: Tests
+        run: node --test scraper/core.test.mjs
       - name: Collect car data from Bilbasen
         if: github.event_name != 'push'
         continue-on-error: true

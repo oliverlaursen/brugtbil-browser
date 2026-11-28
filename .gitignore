@@ -1,12 +1,4 @@
-.gradle/
-build/
-local.properties
-.idea/
-*.iml
-.DS_Store
-captures/
-.kotlin/
-qa-screenshots/
-*.apk
 scraper/node_modules/
 site/data/
+.DS_Store
+.idea/

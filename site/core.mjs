@@ -1,7 +1,6 @@
 // Shared logic for the web version: turns what the scraper read from a Bilbasen
 // search page into listings (used by scraper/scrape.mjs in Node) and groups
 // listings into one row per car model (used by the website in the browser).
-// It is a port of the Android app's ListingParser, Aggregator and Slugs.
 
 // ---- Catalog ----------------------------------------------------------------------
 
