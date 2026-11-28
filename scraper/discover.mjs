@@ -128,4 +128,62 @@ for (const c of candidates.slice(0, 6)) {
   }
 }
 
+// ---- 4. Next.js page data ------------------------------------------------------------
+log("\n=== 4. __NEXT_DATA__ (Next.js page data) ===");
+await page.goto(`${SRP}&page=2`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+let nd = null;
+for (let i = 0; i < 40 && !nd; i++) {
+  await sleep(500);
+  nd = await page.evaluate(() => { const s = document.getElementById("__NEXT_DATA__"); return s ? s.textContent : null; });
+}
+if (!nd) log("no __NEXT_DATA__ on page 2");
+else {
+  const data = JSON.parse(nd);
+  log("size:", nd.length, "bytes | buildId:", data.buildId, "| page:", data.page, "| query:", JSON.stringify(data.query));
+  // every array of objects, with its length and the keys of its first element
+  const arrays = [];
+  const walk = (x, p, d) => {
+    if (d > 9 || x == null) return;
+    if (Array.isArray(x)) { if (x.length && typeof x[0] === "object") arrays.push([p, x.length, Object.keys(x[0] || {}).slice(0, 40).join(",")]); x.slice(0, 2).forEach((y, i) => walk(y, `${p}[${i}]`, d + 1)); }
+    else if (typeof x === "object") for (const [k, y] of Object.entries(x)) walk(y, `${p}.${k}`, d + 1);
+  };
+  walk(data.props, "props", 0);
+  for (const [p, n, keys] of arrays.filter((a) => a[1] >= 5)) log(`array ${p} (${n}): ${keys}`);
+  // fields that look like paging
+  const paging = [];
+  const walk2 = (x, p, d) => {
+    if (d > 9 || x == null || typeof x !== "object") return;
+    for (const [k, y] of Object.entries(x)) {
+      if (/page|size|total|count|limit|offset|hits|sort/i.test(k) && (typeof y !== "object" || y === null)) paging.push(`${p}.${k}=${JSON.stringify(y)}`);
+      walk2(y, `${p}.${k}`, d + 1);
+    }
+  };
+  walk2(data.props, "props", 0);
+  log("paging-like fields:", paging.slice(0, 40).join(" | "));
+  const biggest = arrays.filter((a) => a[1] >= 20).sort((a, b) => b[1] - a[1])[0];
+  if (biggest) {
+    const get = (o, p) => p.replace(/^props/, "").split(/\.|\[(\d+)\]/).filter(Boolean).reduce((x, k) => x?.[k], o);
+    const arr = get(data.props, biggest[0].replace(/\[\d+\]$/, ""));
+    log("sample element:", JSON.stringify(Array.isArray(arr) ? arr[0] : arr).slice(0, 3000));
+  }
+
+  // Next.js data route: the same data without HTML. Does it take a page size?
+  log("\n=== 5. Next.js data route ===");
+  const route = `${BASE}/_next/data/${data.buildId}${data.page === "/" ? "/index" : data.page}.json`;
+  for (const extra of ["page=3", "page=3&pageSize=200", "page=3&pagesize=200", "page=3&size=200", "page=3&take=200", "page=3&limit=200"]) {
+    const q = new URLSearchParams(data.query || {});
+    for (const [k, v] of new URLSearchParams(extra)) q.set(k, v);
+    const url = `${route}?${q}`;
+    const r = await page.evaluate(async (url) => {
+      const t0 = performance.now();
+      try { const res = await fetch(url, { credentials: "include", headers: { "x-nextjs-data": "1" } }); const t = await res.text(); return { status: res.status, bytes: t.length, ms: Math.round(performance.now() - t0), text: t.slice(0, 400000) }; }
+      catch (e) { return { error: String(e) }; }
+    }, url);
+    let n = "?";
+    try { const j = JSON.parse(r.text); const lens = []; const w = (x, d) => { if (d > 9 || x == null) return; if (Array.isArray(x)) { lens.push(x.length); x.slice(0, 1).forEach((y) => w(y, d + 1)); } else if (typeof x === "object") Object.values(x).forEach((y) => w(y, d + 1)); }; w(j, 0); n = Math.max(0, ...lens); } catch {}
+    log(`${url}\n   -> ${r.error || `${r.status}, ${r.bytes} bytes, ${r.ms} ms, longest array ${n}`}`);
+    await sleep(1500);
+  }
+}
+
 await browser.close();
