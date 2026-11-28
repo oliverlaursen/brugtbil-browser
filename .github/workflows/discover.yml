@@ -3,6 +3,10 @@ name: Investigate Bilbasen requests
 # Manual, read-only investigation for speeding up the scraper (scraper/discover.mjs).
 on:
   workflow_dispatch:
+    inputs:
+      script:
+        description: Script in scraper/ to run
+        default: discover.mjs
 
 permissions:
   contents: read
@@ -21,4 +25,4 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           npx playwright install --with-deps chromium
-          node discover.mjs
+          node ${{ github.event.inputs.script || 'discover.mjs' }}
