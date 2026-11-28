@@ -24,7 +24,7 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { searchDataFromHtml, fromNextListing, makeSlug,
+import { searchDataFromHtml, fromNextListing, makeSlugCandidates,
   fromRows, toRow, withHistory, modelNames, DATA_VERSION } from "../site/core.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -138,8 +138,8 @@ async function readWhole(s, slice, first) {
  * The search page of a brand. An address Bilbasen doesn't know shows all cars instead, so a
  * brand showing (nearly) the total is a wrong address; a few spellings are tried.
  */
-async function brandSearch(s, make, total) {
-  for (const slug of [...new Set([make, make.replace(/-/g, ""), make.replace(/-/g, "_")])]) {
+async function brandSearch(s, candidates, total) {
+  for (const slug of candidates) {
     const first = await s.fetch(searchUrl(slug));
     if (first && first.hits < total * 0.95) return { slug, first };
   }
@@ -147,8 +147,11 @@ async function brandSearch(s, make, total) {
 }
 
 async function readBrand(s, make, total) {
-  const found = await brandSearch(s, make, total);
-  if (!found) { console.log(`${make}: no page of its own on Bilbasen (left to the all-cars search)`); return; }
+  const found = await brandSearch(s, make.candidates, total);
+  if (!found) {
+    console.log(`${make.name}: no page of its own on Bilbasen, tried ${make.candidates.join(", ")} (left to the all-cars search)`);
+    return;
+  }
   const { slug, first } = found;
   if (!first.hits) return;
   let added = await readWhole(s, slug, first);
@@ -196,9 +199,13 @@ try {
   // Brands: Bilbasen's own "Mærke" filter, plus any brand linked from the page. The biggest
   // brands go first so the sessions finish at about the same time.
   const BIG = ["vw", "mercedes", "bmw", "skoda", "audi", "ford", "peugeot", "kia", "hyundai"];
-  const rank = (m) => (BIG.includes(m) ? BIG.indexOf(m) : BIG.length);
-  const makes = [...new Set([...root.makes.map(makeSlug), ...root.links.map(pathOf).filter((p) => /^[a-z0-9-]+$/.test(p))])]
-    .filter(Boolean).sort((a, b) => rank(a) - rank(b)).slice(0, MAX_SLICES);
+  const byFirst = new Map();
+  for (const name of root.makes) { const c = makeSlugCandidates(name); byFirst.set(c[0], { name, candidates: c }); }
+  for (const p of root.links.map(pathOf).filter((p) => /^[a-z0-9_-]+$/.test(p))) {
+    if (![...byFirst.values()].some((m) => m.candidates.includes(p))) byFirst.set(p, { name: p, candidates: [p] });
+  }
+  const rank = (m) => { const i = BIG.findIndex((b) => m.candidates.includes(b)); return i < 0 ? BIG.length : i; };
+  const makes = [...byFirst.values()].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_SLICES);
   console.log(`Bilbasen lists ${total} cars; ${makes.length} brands (${root.makes.length} in its brand filter); ${SESSIONS} sessions`);
 
   const queue = [...makes];

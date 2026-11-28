@@ -125,3 +125,12 @@ test("brand list from Bilbasen's filter, as URL slugs", () => {
   assert.deepEqual(searchDataFromHtml(html).makes.map(makeSlug), ["citron", "land-rover"]);
   assert.equal(makeSlug("Alfa Romeo"), "alfa-romeo");
 });
+
+import { makeSlugCandidates } from "../site/core.mjs";
+
+test("brand address spellings", () => {
+  assert.equal(makeSlugCandidates("Land Rover")[0], "land_rover");
+  assert.ok(makeSlugCandidates("Citroën").includes("citroen"));
+  assert.ok(makeSlugCandidates("Lynk & Co").includes("lynk_co"));
+  assert.deepEqual(makeSlugCandidates("VW"), ["vw"]);
+});

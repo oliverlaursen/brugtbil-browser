@@ -392,9 +392,25 @@ export function searchDataFromHtml(html) {
   return { listings: data.listings, hits: data.hits ?? null, links, makes };
 }
 
-/** Bilbasen's URL slug for a brand name: "Land Rover" -> "land-rover", "Citroën" -> "citron". */
+/** A URL slug for a brand name: "Land Rover" -> "land-rover", "Citroën" -> "citron". */
 export const makeSlug = (name) =>
   String(name).toLowerCase().trim().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "").replace(/-+/g, "-").replace(/^-|-$/g, "");
+
+/**
+ * Spellings Bilbasen may use for a brand's address, most likely first. Seen so far:
+ * "land_rover", "aston_martin" (underscores), "vw". Accents are folded ("Citroën" ->
+ * "citroen") and "&" is tried both written out and dropped.
+ */
+export function makeSlugCandidates(name) {
+  const base = String(name).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  const out = [];
+  for (const amp of [" ", " og ", " and "]) {
+    const words = base.replace(/&/g, amp).split(/[^a-z0-9]+/).filter(Boolean);
+    out.push(words.join("_"), words.join("-"), words.join(""));
+  }
+  out.push(makeSlug(name));
+  return [...new Set(out.filter(Boolean))];
+}
 
 const num = (s) => { const d = String(s ?? "").replace(/\D/g, ""); return d ? parseInt(d, 10) : null; };
 const prop = (l, k) => l.properties?.[k]?.displayTextLong ?? l.properties?.[k]?.displayTextShort ?? null;
