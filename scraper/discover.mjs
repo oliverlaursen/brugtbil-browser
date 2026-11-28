@@ -160,30 +160,54 @@ else {
   };
   walk2(data.props, "props", 0);
   log("paging-like fields:", paging.slice(0, 40).join(" | "));
-  const biggest = arrays.filter((a) => a[1] >= 20).sort((a, b) => b[1] - a[1])[0];
-  if (biggest) {
-    const get = (o, p) => p.replace(/^props/, "").split(/\.|\[(\d+)\]/).filter(Boolean).reduce((x, k) => x?.[k], o);
-    const arr = get(data.props, biggest[0].replace(/\[\d+\]$/, ""));
-    log("sample element:", JSON.stringify(Array.isArray(arr) ? arr[0] : arr).slice(0, 3000));
-  }
+  const q0 = data.props.pageProps.dehydratedState?.queries?.[0];
+  log("queryKey:", JSON.stringify(q0?.queryKey).slice(0, 1500));
+  log("searchRequest:", JSON.stringify(q0?.state?.data?.searchRequest).slice(0, 3000));
+  log("initialSearchRequest:", JSON.stringify(data.props.pageProps.initialSearchRequest).slice(0, 3000));
+  const listing = q0?.state?.data?.listings?.[0];
+  log("sample listing:", JSON.stringify(listing).slice(0, 6000));
+  const keysOfData = Object.keys(q0?.state?.data || {});
+  log("search result keys:", keysOfData.join(","));
 
-  // Next.js data route: the same data without HTML. Does it take a page size?
+  // Next.js data route at its real path (the page is /brugt/[...path] with path=["bil"]).
   log("\n=== 5. Next.js data route ===");
-  const route = `${BASE}/_next/data/${data.buildId}${data.page === "/" ? "/index" : data.page}.json`;
-  for (const extra of ["page=3", "page=3&pageSize=200", "page=3&pagesize=200", "page=3&size=200", "page=3&take=200", "page=3&limit=200"]) {
-    const q = new URLSearchParams(data.query || {});
-    for (const [k, v] of new URLSearchParams(extra)) q.set(k, v);
-    const url = `${route}?${q}`;
+  const route = `${BASE}/_next/data/${data.buildId}/brugt/bil.json`;
+  const sizeKeys = new Set(["pageSize", "pagesize", "size", "take", "limit"]);
+  for (const k of Object.keys(q0?.state?.data?.searchRequest || {})) if (/size|limit|take|count|rows/i.test(k)) sizeKeys.add(k);
+  for (const extra of ["page=3", ...[...sizeKeys].map((k) => `page=3&${k}=200`)]) {
+    const url = `${route}?includeengroscvr=true&includeleasing=false&${extra}`;
     const r = await page.evaluate(async (url) => {
       const t0 = performance.now();
-      try { const res = await fetch(url, { credentials: "include", headers: { "x-nextjs-data": "1" } }); const t = await res.text(); return { status: res.status, bytes: t.length, ms: Math.round(performance.now() - t0), text: t.slice(0, 400000) }; }
-      catch (e) { return { error: String(e) }; }
+      try {
+        const res = await fetch(url, { credentials: "include", headers: { "x-nextjs-data": "1" } });
+        const t = await res.text();
+        return { status: res.status, bytes: t.length, ms: Math.round(performance.now() - t0), text: t };
+      } catch (e) { return { error: String(e) }; }
     }, url);
     let n = "?";
-    try { const j = JSON.parse(r.text); const lens = []; const w = (x, d) => { if (d > 9 || x == null) return; if (Array.isArray(x)) { lens.push(x.length); x.slice(0, 1).forEach((y) => w(y, d + 1)); } else if (typeof x === "object") Object.values(x).forEach((y) => w(y, d + 1)); }; w(j, 0); n = Math.max(0, ...lens); } catch {}
-    log(`${url}\n   -> ${r.error || `${r.status}, ${r.bytes} bytes, ${r.ms} ms, longest array ${n}`}`);
+    try { n = JSON.parse(r.text).pageProps.dehydratedState.queries[0].state.data.listings.length; } catch {}
+    log(`${url}\n   -> ${r.error || `${r.status}, ${r.bytes} bytes, ${r.ms} ms, listings ${n}`}`);
     await sleep(1500);
   }
+}
+
+// ---- 6. Client-side paging: which request does the site make for the next page? --------
+log("\n=== 6. Requests when moving to the next page inside the site ===");
+const before = seen.length;
+const next = await page.$('a[href*="page=3"], a[aria-label*="æste"], a[rel="next"], button[aria-label*="æste"]');
+if (!next) log("no next-page link found");
+else {
+  log("clicking:", await next.evaluate((e) => e.outerHTML.slice(0, 300)));
+  await next.click().catch((e) => log("click failed:", e.message));
+  await sleep(6000);
+  for (const s of seen.slice(before)) {
+    log(`${s.method} ${s.status} ${s.url}`);
+    if (s.post) log(`   body: ${s.post.slice(0, 1500)}`);
+    if (s.summary) log(`   json keys: ${s.summary.keys} | longest array: ${s.summary.longestArray.path} (${s.summary.longestArray.len})`);
+    const h = Object.entries(s.headers).filter(([k]) => !/cookie|user-agent|accept-language|sec-ch|referer/i.test(k));
+    log(`   headers: ${JSON.stringify(Object.fromEntries(h)).slice(0, 800)}`);
+  }
+  log("url now:", page.url());
 }
 
 await browser.close();
