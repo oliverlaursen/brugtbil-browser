@@ -21,7 +21,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { searchDataFromHtml, fromNextListing, group, hasRealPhoto, modelKey,
-  fromRows, toRow, withHistory, modelNames } from "../site/core.mjs";
+  fromRows, toRow, withHistory, modelNames, DATA_VERSION } from "../site/core.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const BASE = process.env.BILBASEN_BASE || "https://www.bilbasen.dk";
@@ -106,8 +106,12 @@ const pathOf = (url) => { try { return new URL(url).pathname.replace(/^\/brugt\/
 process.on("unhandledRejection", (e) => { console.error("unhandled:", e); });
 
 let previous = null;
-try { previous = fromRows(JSON.parse(fs.readFileSync(OUT, "utf8"))); console.log(`previous data: ${previous.length} listings`); }
-catch { console.log("no previous data"); }
+try {
+  const prev = JSON.parse(fs.readFileSync(OUT, "utf8"));
+  // Older files came from partial scrapes: comparing with them would mark most cars as new.
+  if (prev.version >= DATA_VERSION) previous = fromRows(prev);
+  console.log(`previous data: ${prev.rows.length} listings, version ${prev.version}${previous ? "" : " (not used for history)"}`);
+} catch { console.log("no previous data"); }
 
 let total = null;
 try {
@@ -162,7 +166,7 @@ try {
   console.log(`new since last run: ${final.filter((l) => l.firstSeen === today).length}, `
     + `price drops: ${final.filter((l) => l.prevPrice != null).length} (${final.filter((l) => l.priceDropped === today).length} new today)`);
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
-  fs.writeFileSync(OUT, JSON.stringify({ version: 2, updated: new Date().toISOString(), total, count: final.length,
+  fs.writeFileSync(OUT, JSON.stringify({ version: DATA_VERSION, updated: new Date().toISOString(), total, count: final.length,
     modelPhotos, names: modelNames(listings), rows: final.map(toRow) }));
   console.log(`wrote ${final.length} listings to ${OUT}`);
 } finally {

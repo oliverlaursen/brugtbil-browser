@@ -297,8 +297,11 @@ export function toRow(l) {
   return COLUMNS.map((c) => (c === "img" ? packImg(l.img) : l[c] ?? null));
 }
 
+/** Version 3 = same rows as 2, from a scrape that covers all of Bilbasen (history is usable). */
+export const DATA_VERSION = 3;
+
 export function fromRows(data) {
-  if (data.version !== 2) { // version 1: [id, make, model, price, year, km, range, fuel, gear, img, imgCount]
+  if (!(data.version >= 2)) { // version 1: [id, make, model, price, year, km, range, fuel, gear, img, imgCount]
     return data.rows.map(([id, make, model, price, year, km, range, fuel, gear, img, imgCount]) =>
       ({ id, make, model, variantSlug: "", variant: "", price, year, km, range, fuel, gear, img, imgCount,
          city: null, region: null, firstSeen: null, prevPrice: null, priceDropped: null }));
