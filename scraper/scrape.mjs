@@ -12,7 +12,9 @@
 //    split into slices: one per brand (brands from Bilbasen's own "Mærke" filter and links).
 //    A slice of up to 6,000 cars is read twice, sorted by price cheapest-first and dearest-
 //    first, so the two 3,000-car halves meet. Bigger brands are split per model as well.
-//  - Pages are downloaded CONCURRENCY at a time (default 3).
+//  - SESSIONS browser sessions (default 3), each with its own cookie, read different brands at
+//    the same time; within a session pages are read one at a time (Bilbasen keeps a search's
+//    state per session, and parallel requests in one session returned mixed-up pages).
 //  - If OUT already holds the previously published data, it carries over when each listing
 //    was first seen and earlier prices (for "new" and "price drop" marks on the site).
 //
@@ -22,7 +24,7 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { searchDataFromHtml, fromNextListing, makeSlug, group, hasRealPhoto, modelKey,
+import { searchDataFromHtml, fromNextListing, makeSlug,
   fromRows, toRow, withHistory, modelNames, DATA_VERSION } from "../site/core.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -30,8 +32,7 @@ const BASE = process.env.BILBASEN_BASE || "https://www.bilbasen.dk";
 const OUT = process.env.OUT || path.join(here, "..", "site", "data", "listings.json");
 const PAUSE_MS = parseInt(process.env.PAUSE_MS || "300", 10);
 const MAX_SLICES = parseInt(process.env.MAX_SLICES || "100000", 10);
-const MAX_PHOTO_LOOKUPS = parseInt(process.env.MAX_PHOTO_LOOKUPS || "60", 10);
-const CONCURRENCY = parseInt(process.env.CONCURRENCY || "3", 10);
+const SESSIONS = parseInt(process.env.SESSIONS || "3", 10);
 const PER_PAGE = 30;
 const MAX_PAGES = parseInt(process.env.MAX_PAGES || "100", 10); // Bilbasen repeats the last page after this
 const QS = "includeengroscvr=true&includeleasing=false";
@@ -44,42 +45,53 @@ const started = Date.now();
 const mins = () => ((Date.now() - started) / 60000).toFixed(1);
 
 const browser = await chromium.launch();
-const context = await browser.newContext({
-  viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true, locale: "da-DK", timezoneId: "Europe/Copenhagen",
-});
-await context.route(/\.(png|jpe?g|webp|gif|svg|woff2?|mp4)(\?.*)?$/i, (r) => r.abort());
-const page = await context.newPage();
 
-/** Opens the search page in the browser so the bot check runs and sets its cookie. */
-async function passBotCheck() {
-  await page.goto(searchUrl(""), { waitUntil: "domcontentloaded", timeout: 60_000 });
-  for (let i = 0; i < 60; i++) {
-    await sleep(500);
-    // The bot check reloads the page while it runs, which can interrupt this check.
-    if (await page.$("#__NEXT_DATA__").catch(() => null)) return;
+/**
+ * One browser session with its own cookies. Bilbasen keeps the state of a search per session,
+ * so a session reads one page at a time; several sessions read different brands in parallel
+ * (requests in parallel within one session returned mixed-up pages).
+ */
+class Session {
+  constructor(n) { this.n = n; }
+  async open() {
+    this.context = await browser.newContext({
+      viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true, locale: "da-DK", timezoneId: "Europe/Copenhagen",
+    });
+    await this.context.route(/\.(png|jpe?g|webp|gif|svg|woff2?|mp4)(\?.*)?$/i, (r) => r.abort());
+    this.page = await this.context.newPage();
+    await this.passBotCheck();
+    return this;
   }
-  throw new Error("Bilbasen's bot check did not let the browser through");
+  /** Opens the search page so the bot check runs and sets this session's cookie. */
+  async passBotCheck() {
+    await this.page.goto(searchUrl(""), { waitUntil: "domcontentloaded", timeout: 60_000 });
+    for (let i = 0; i < 60; i++) {
+      await sleep(500);
+      // The bot check reloads the page while it runs, which can interrupt this check.
+      if (await this.page.$("#__NEXT_DATA__").catch(() => null)) return;
+    }
+    throw new Error("Bilbasen's bot check did not let the browser through");
+  }
+  /** Downloads one results page and returns its search data, renewing the cookie if needed. */
+  async fetch(url) {
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      requests++;
+      try {
+        const res = await this.context.request.get(url, { timeout: 30_000 });
+        const data = res.ok() ? searchDataFromHtml(await res.text()) : null;
+        if (data) { await sleep(PAUSE_MS); return data; }
+        console.log(`  [${this.n}] ${res.status()} without listings for ${url} (attempt ${attempt}), renewing cookie`);
+      } catch (e) {
+        console.log(`  [${this.n}] ${e.message.split("\n")[0]} for ${url} (attempt ${attempt})`);
+      }
+      await sleep(2000 * attempt);
+      await this.passBotCheck().catch((e) => console.log("  " + e.message));
+    }
+    return null;
+  }
 }
 
 let requests = 0;
-/** Downloads one results page and returns its search data, refreshing the cookie if needed. */
-async function fetchSearch(url) {
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    requests++;
-    try {
-      const res = await context.request.get(url, { timeout: 30_000 });
-      const data = res.ok() ? searchDataFromHtml(await res.text()) : null;
-      if (data) { await sleep(PAUSE_MS); return data; }
-      console.log(`  ${res.status()} without listings for ${url} (attempt ${attempt}), renewing cookie`);
-    } catch (e) {
-      console.log(`  ${e.message.split("\n")[0]} for ${url} (attempt ${attempt})`);
-    }
-    await sleep(2000 * attempt);
-    await passBotCheck().catch((e) => console.log("  " + e.message));
-  }
-  return null;
-}
-
 const all = new Map();
 const add = (data) => {
   let added = 0;
@@ -91,38 +103,75 @@ const add = (data) => {
 };
 
 /** Reads every page of one search slice ("" = all cars, "vw", "vw/golf"), optionally price-sorted. */
-async function readSlice(slice, first, sort = "") {
+async function readSlice(s, slice, first, sort = "") {
   const pages = Math.min(MAX_PAGES, Math.ceil((first.hits ?? 0) / PER_PAGE));
   let added = add(first);
   let last = first.listings.map((l) => l.externalId).join();
-  for (let n = 2; n <= pages; n += CONCURRENCY) {
-    const batch = [];
-    for (let k = n; k < n + CONCURRENCY && k <= pages; k++) batch.push(k);
-    const results = await Promise.all(batch.map((k) => fetchSearch(searchUrl(slice, k, sort))));
-    for (const data of results) {
-      if (!data || !data.listings.length) return added;
-      const ids = data.listings.map((l) => l.externalId).join();
-      if (ids === last) return added; // Bilbasen repeats the last page past the end
-      last = ids;
-      added += add(data);
-    }
+  for (let n = 2; n <= pages; n++) {
+    const data = await s.fetch(searchUrl(slice, n, sort));
+    if (!data || !data.listings.length) break;
+    const ids = data.listings.map((l) => l.externalId).join();
+    if (ids === last) break; // Bilbasen repeats the last page past the end
+    last = ids;
+    added += add(data);
   }
   return added;
 }
 
 /**
  * Reads a slice completely if it can: one pass up to 3,000 cars, two price-sorted passes up
- * to 6,000. Returns false if the slice is bigger and has to be split further.
+ * to 6,000. Returns the number of new listings, or null if the slice has to be split further.
  */
-async function readWhole(slice, first) {
+async function readWhole(s, slice, first) {
   const limit = MAX_PAGES * PER_PAGE;
-  if ((first.hits ?? 0) <= limit) { await readSlice(slice, first); return true; }
-  if (first.hits > 2 * limit) return false;
+  if ((first.hits ?? 0) <= limit) return readSlice(s, slice, first);
+  if (first.hits > 2 * limit) return null;
+  let added = 0;
   for (const sort of ["asc", "desc"]) {
-    const f = await fetchSearch(searchUrl(slice, 1, sort));
-    if (f) await readSlice(slice, f, sort);
+    const f = await s.fetch(searchUrl(slice, 1, sort));
+    if (f) added += await readSlice(s, slice, f, sort);
   }
-  return true;
+  return added;
+}
+
+/**
+ * The search page of a brand. An address Bilbasen doesn't know shows all cars instead, so a
+ * brand showing (nearly) the total is a wrong address; a few spellings are tried.
+ */
+async function brandSearch(s, make, total) {
+  for (const slug of [...new Set([make, make.replace(/-/g, ""), make.replace(/-/g, "_")])]) {
+    const first = await s.fetch(searchUrl(slug));
+    if (first && first.hits < total * 0.95) return { slug, first };
+  }
+  return null;
+}
+
+async function readBrand(s, make, total) {
+  const found = await brandSearch(s, make, total);
+  if (!found) { console.log(`${make}: no page of its own on Bilbasen (left to the all-cars search)`); return; }
+  const { slug, first } = found;
+  if (!first.hits) return;
+  let added = await readWhole(s, slug, first);
+  let how = first.hits > MAX_PAGES * PER_PAGE ? " (price-sorted both ways)" : "";
+  if (added == null) {
+    // More than 6,000: per model, then the brand price-sorted for models without a link.
+    added = 0;
+    const models = [...new Set(first.links.map(pathOf).filter((p) => p.startsWith(slug + "/") && p.split("/").length === 2))];
+    for (const m of models) {
+      const f = await s.fetch(searchUrl(m));
+      if (!f || !f.hits) continue;
+      const a = await readWhole(s, m, f);
+      if (a == null) console.log(`  ${m}: ${f.hits} cars, more than one search can reach`);
+      else added += a;
+    }
+    for (const sort of ["asc", "desc"]) {
+      const f = await s.fetch(searchUrl(slug, 1, sort));
+      if (f) added += await readSlice(s, slug, f, sort);
+    }
+    how = ` (${models.length} models)`;
+  }
+  const flag = added < first.hits * 0.97 ? "  <-- incomplete" : "";
+  console.log(`${slug}: ${first.hits} cars, ${added} read${how} [session ${s.n}, ${all.size} total, ${mins()} min]${flag}`);
 }
 
 const pathOf = (url) => { try { return new URL(url).pathname.replace(/^\/brugt\/bil\/?/, "").replace(/\/$/, ""); } catch { return ""; } };
@@ -139,66 +188,36 @@ try {
 
 let total = null;
 try {
-  await passBotCheck();
-  const root = await fetchSearch(searchUrl(""));
+  const sessions = [];
+  for (let i = 1; i <= SESSIONS; i++) sessions.push(await new Session(i).open());
+  const root = await sessions[0].fetch(searchUrl(""));
   if (!root) throw new Error("could not read Bilbasen's search page");
   total = root.hits;
-  // Brands: Bilbasen's own "Mærke" filter, plus any brand linked from the page.
-  const makes = [...new Set([
-    ...root.makes.map(makeSlug),
-    ...root.links.map(pathOf).filter((p) => /^[a-z0-9-]+$/.test(p)),
-  ].filter(Boolean))];
-  console.log(`Bilbasen lists ${total} cars; ${makes.length} brands (${root.makes.length} in its brand filter)`);
+  // Brands: Bilbasen's own "Mærke" filter, plus any brand linked from the page. The biggest
+  // brands go first so the sessions finish at about the same time.
+  const BIG = ["vw", "mercedes", "bmw", "skoda", "audi", "ford", "peugeot", "kia", "hyundai"];
+  const rank = (m) => (BIG.includes(m) ? BIG.indexOf(m) : BIG.length);
+  const makes = [...new Set([...root.makes.map(makeSlug), ...root.links.map(pathOf).filter((p) => /^[a-z0-9-]+$/.test(p))])]
+    .filter(Boolean).sort((a, b) => rank(a) - rank(b)).slice(0, MAX_SLICES);
+  console.log(`Bilbasen lists ${total} cars; ${makes.length} brands (${root.makes.length} in its brand filter); ${SESSIONS} sessions`);
 
-  let slices = 0;
-  for (const make of makes) {
-    if (++slices > MAX_SLICES) break;
-    const before = all.size;
-    const first = await fetchSearch(searchUrl(make));
-    if (!first) { console.log(`${make}: no search page`); continue; }
-    if (!first.hits) continue;
-    let how = "";
-    if (await readWhole(make, first)) how = first.hits > MAX_PAGES * PER_PAGE ? " (price-sorted both ways)" : "";
-    else {
-      // More than 6,000: per model, then the brand price-sorted for models without a link.
-      const models = [...new Set(first.links.map(pathOf).filter((p) => p.startsWith(make + "/") && p.split("/").length === 2))];
-      for (const m of models) {
-        const f = await fetchSearch(searchUrl(m));
-        if (f && f.hits && !(await readWhole(m, f))) console.log(`  ${m}: ${f.hits} cars, more than one search can reach`);
-      }
-      for (const sort of ["asc", "desc"]) {
-        const f = await fetchSearch(searchUrl(make, 1, sort));
-        if (f) await readSlice(make, f, sort);
-      }
-      how = ` (${models.length} models)`;
-    }
-    const got = all.size - before;
-    const flag = got < first.hits * 0.97 ? "  <-- incomplete" : "";
-    console.log(`${make}: ${first.hits} cars, ${got} new${how} (${all.size} total, ${mins()} min)${flag}`);
-  }
-  // Anything not reached through a brand (brands missing from the links).
-  // (the all-cars search, newest and price-sorted, picks up the odd car filed under no brand)
-  let rest = 0;
-  for (const sort of ["", "asc", "desc"]) {
-    const f = sort ? await fetchSearch(searchUrl("", 1, sort)) : root;
-    if (f) rest += await readSlice("", f, sort);
-  }
-  console.log(`all-cars search: ${rest} new`);
+  const queue = [...makes];
+  await Promise.all(sessions.map(async (s) => {
+    for (let make = queue.shift(); make; make = queue.shift()) await readBrand(s, make, total);
+  }));
+  // The all-cars search, newest first and price-sorted both ways, picks up cars under a brand
+  // without a page of its own.
+  const rest = await Promise.all(["", "asc", "desc"].map(async (sort, i) => {
+    const s = sessions[i % sessions.length];
+    const f = await s.fetch(searchUrl("", 1, sort));
+    return f ? readSlice(s, "", f, sort) : 0;
+  }));
+  console.log(`all-cars search: ${rest.reduce((a, b) => a + b, 0)} new`);
   console.log(`read ${all.size} of ${total} listings (${(100 * all.size / (total || 1)).toFixed(1)}%) `
     + `with ${requests} requests in ${mins()} min`);
 
-  // Photos for models where no listing has a real one.
   const listings = [...all.values()];
   const modelPhotos = {};
-  const missing = group(listings).filter((g) => !g.items.some(hasRealPhoto)).slice(0, MAX_PHOTO_LOOKUPS);
-  for (const g of missing) {
-    const data = await fetchSearch(searchUrl(`${g.make}/${g.items[0].model}`));
-    const photo = data?.listings.map(fromNextListing)
-      .find((l) => l && modelKey(l.make, l.model) === g.model && hasRealPhoto(l))?.img;
-    if (photo) modelPhotos[g.key] = photo;
-  }
-  console.log(`photos looked up for ${Object.keys(modelPhotos).length} of ${missing.length} models without one`);
-
   if (listings.length < 30) throw new Error(`only ${listings.length} listings, keeping the previous data`);
   const today = new Date().toISOString().slice(0, 10);
   const final = withHistory(listings, previous, today);

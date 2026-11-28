@@ -27,8 +27,12 @@ JavaScript bot check), so the site works from a **snapshot** that is refreshed t
   range, fuel, gearbox, location and photos.
   - A search returns 30 listings per page (no page size can be chosen) and stops at about
     100 pages (~3,000 listings). So the search is split per brand, using Bilbasen's own brand
-    filter. Brands of up to 6,000 cars are read twice, sorted by price both ways; bigger ones
-    are also split per model. Pages are fetched 3 at a time.
+    filter (a brand address Bilbasen doesn't know shows all cars, so that is detected and a
+    few spellings are tried). Brands of up to 6,000 cars are read twice, sorted by price both
+    ways; bigger ones are also split per model.
+  - Three browser sessions, each with its own cookie, read different brands at the same time;
+    within a session pages are read one at a time (parallel requests in one session returned
+    mixed-up pages).
   - It logs how many of Bilbasen's total it reached, and flags brands it could not fully read.
   - It carries over first-seen dates and earlier prices from the previously published data,
     so the site can mark new cars and price drops.
