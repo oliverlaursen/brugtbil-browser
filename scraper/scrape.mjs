@@ -50,7 +50,8 @@ async function passBotCheck() {
   await page.goto(searchUrl(""), { waitUntil: "domcontentloaded", timeout: 60_000 });
   for (let i = 0; i < 60; i++) {
     await sleep(500);
-    if (await page.$("#__NEXT_DATA__")) return;
+    // The bot check reloads the page while it runs, which can interrupt this check.
+    if (await page.$("#__NEXT_DATA__").catch(() => null)) return;
   }
   throw new Error("Bilbasen's bot check did not let the browser through");
 }
@@ -101,6 +102,8 @@ async function readSlice(slice, first) {
 }
 
 const pathOf = (url) => { try { return new URL(url).pathname.replace(/^\/brugt\/bil\/?/, "").replace(/\/$/, ""); } catch { return ""; } };
+
+process.on("unhandledRejection", (e) => { console.error("unhandled:", e); });
 
 let previous = null;
 try { previous = fromRows(JSON.parse(fs.readFileSync(OUT, "utf8"))); console.log(`previous data: ${previous.length} listings`); }
