@@ -43,3 +43,46 @@ test("filters and photo fallback", () => {
   const id3 = group(ls, {}, { "vw/id3": "https://img/real.jpg" }).find((g) => g.model === "id3");
   assert.equal(id3.img, "https://img/real.jpg");
 });
+
+import { modelKey, modelNames, withHistory, toRow, fromRows, listingUrl, isNew, isDrop } from "../site/core.mjs";
+
+test("engine variants merge, real model letters don't", () => {
+  assert.equal(modelKey("mercedes", "eqb250"), "eqb");
+  assert.equal(modelKey("mercedes", "c220d"), "c");
+  assert.equal(modelKey("bmw", "330e"), "3-serie");
+  assert.equal(modelKey("bmw", "ix3"), "ix3");
+  assert.equal(modelKey("tesla", "model-x"), "model-x");
+  assert.equal(modelKey("citron", "-c4-x"), "-c4-x");
+  assert.equal(modelKey("vw", "golf-viii"), "golf");
+});
+
+test("names, location and variant come from the card", () => {
+  const ls = parsePage({ cards: [
+    { href: "https://www.bilbasen.dk/brugt/bil/mercedes/eqb250/progressive-5d/7000011", title: "Mercedes EQB250+",
+      text: "Mercedes EQB250+\nProgressive Advance 5d\n299.800 kr.\n2025\n7.700 km\nEl\nKøbenhavn S, København" },
+    { href: "https://www.bilbasen.dk/brugt/bil/mercedes/eqb300/p-5d/7000012", title: "Mercedes EQB300",
+      text: "Mercedes EQB300\nProgressive 4Matic 5d\n314.800 kr.\n2024\n13.900 km\nEl\nRisskov, Østjylland" },
+    { href: "https://www.bilbasen.dk/brugt/bil/vw/golf-viii/x-5d/7000013", title: "VW Golf VIII",
+      text: "VW Golf VIII\n1,5 eTSi Life 5d\n199.000 kr.\n2021\n50.000 km\nBenzin\nNæstved, Syd- og Vestsjælland" },
+  ] });
+  assert.deepEqual(modelNames(ls), { "mercedes/eqb": "Mercedes-Benz EQB", "vw/golf": "VW Golf" });
+  const [l] = ls;
+  assert.deepEqual([l.variant, l.city, l.region], ["Progressive Advance 5d", "København S", "København"]);
+  assert.equal(listingUrl(l), "https://www.bilbasen.dk/brugt/bil/mercedes/eqb250/progressive-5d/7000011");
+  assert.equal(group(ls, { regions: ["Østjylland"] })[0].count, 1);
+});
+
+test("history: new listings and price drops carry over between runs", () => {
+  const car = (id, price) => ({ id, make: "vw", model: "id4", price, img: "https://billeder.bilbasen.dk/bilinfo/abc.jpeg?class=S640X640" });
+  const first = withHistory([car("1", 200000)], null, "2026-11-01");
+  assert.equal(first[0].firstSeen, null); // nothing counts as new without a previous run
+  const second = withHistory([car("1", 190000), car("2", 150000)], first, "2026-11-02");
+  assert.deepEqual([second[0].prevPrice, second[0].priceDropped, second[1].firstSeen], [200000, "2026-11-02", "2026-11-02"]);
+  const third = withHistory([car("1", 190000), car("2", 150000)], second, "2026-11-03");
+  assert.deepEqual([third[0].prevPrice, third[0].priceDropped, third[1].firstSeen], [200000, "2026-11-02", "2026-11-02"]);
+  assert.ok(isNew(third[1], "2026-11-04") && !isNew(third[1], "2026-11-06"));
+  assert.ok(isDrop(third[0], "2026-11-05") && !isDrop(third[0], "2026-11-10"));
+  const data = { version: 2, rows: third.map(toRow) };
+  assert.ok(JSON.stringify(data.rows).includes('"@abc.jpeg'));
+  assert.equal(fromRows(data)[0].img, third[0].img);
+});

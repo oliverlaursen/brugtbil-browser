@@ -49,9 +49,33 @@
   .sort { display: flex; align-items: center; gap: 8px; font-size: .88rem; }
   .sort select { width: auto; padding: 6px 8px; }
   #results { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 12px; }
-  .car { display: grid; grid-template-columns: 128px 1fr; gap: 14px; background: var(--surface);
-         border-radius: 16px; padding: 12px; text-decoration: none; color: inherit; align-items: center; }
-  .car:hover { outline: 2px solid var(--accent-soft); }
+  .car { background: var(--surface); border-radius: 16px; padding: 12px; }
+  .car.open { grid-column: 1 / -1; }
+  .head { display: grid; grid-template-columns: 128px 1fr auto; gap: 14px; align-items: center;
+          cursor: pointer; border-radius: 10px; }
+  .head:hover h2 { text-decoration: underline; }
+  .head:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+  .star { border: 0; padding: 4px 6px; font-size: 1.35rem; line-height: 1; color: var(--muted); background: none;
+          align-self: start; border-radius: 8px; }
+  .star[aria-pressed="true"] { color: #e0a100; }
+  .badges { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .badge { font-size: .74rem; font-weight: 650; border-radius: 6px; padding: 1px 7px; }
+  .badge.new { background: #d5f2dc; color: #135e2a; }
+  .badge.drop { background: #ffe1d6; color: #8a2a06; }
+  @media (prefers-color-scheme: dark) {
+    .badge.new { background: #1f4a2b; color: #b5ecc3; }
+    .badge.drop { background: #5a2715; color: #ffcdb8; }
+  }
+  .cars { list-style: none; margin: 12px 0 0; padding: 0; border-top: 1px solid var(--border); }
+  .cars li { display: grid; grid-template-columns: 1fr auto auto; gap: 4px 12px; align-items: center;
+             padding: 10px 2px; border-bottom: 1px solid var(--border); }
+  .cars .p { font-weight: 650; }
+  .cars s { color: var(--muted); font-weight: 400; margin-left: 6px; }
+  .cars .info { color: var(--muted); font-size: .84rem; grid-column: 1; }
+  .cars .info .badges { display: inline-flex; margin: 0 0 0 6px; vertical-align: 1px; }
+  .cars a { white-space: nowrap; font-size: .88rem; grid-row: 1 / span 2; grid-column: 2; }
+  .cars .star { grid-row: 1 / span 2; grid-column: 3; align-self: center; font-size: 1.15rem; }
+  .carsfoot { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
   .photo { width: 128px; height: 96px; border-radius: 10px; background: var(--accent-soft); object-fit: cover; display: block; }
   .car h2 { font-size: 1.02rem; margin: 0 0 2px; }
   .price { color: var(--accent); font-size: 1.15rem; font-weight: 650; margin: 0 0 4px; }
@@ -67,7 +91,7 @@
     form.collapsed > :not(#toggleRow) { display: none; }
     #toggle { display: inline-block; }
     #results { grid-template-columns: 1fr; }
-    .car { grid-template-columns: 104px 1fr; }
+    .head { grid-template-columns: 104px 1fr auto; }
     .photo { width: 104px; height: 78px; }
   }
 </style>
@@ -82,6 +106,7 @@
     <div id="toggleRow"><button type="button" id="toggle" aria-expanded="true">Skjul filtre</button></div>
     <label>Mærke <select name="brand"><option value="">Alle</option></select></label>
     <label>Model <select name="model" disabled><option value="">Alle</option></select></label>
+    <fieldset><legend>Vis kun</legend><div class="chips" id="only"></div></fieldset>
     <div class="pair">
       <label>Årgang fra <input name="yearFrom" inputmode="numeric" placeholder="fx 2018"></label>
       <label>Årgang til <input name="yearTo" inputmode="numeric"></label>
@@ -97,6 +122,7 @@
     <fieldset><legend>Drivmiddel</legend><div class="chips" id="fuels"></div></fieldset>
     <label>Min. rækkevidde (km) <input name="rangeFrom" inputmode="numeric" placeholder="elbiler, fx 400"></label>
     <fieldset><legend>Gearkasse</legend><div class="chips" id="gears"></div></fieldset>
+    <fieldset><legend>Område</legend><div class="chips" id="regions"></div></fieldset>
     <div><button type="reset">Nulstil</button></div>
   </form>
   <main>
@@ -118,7 +144,7 @@
     <button class="more" id="more" hidden>Vis flere modeller</button>
   </main>
 </div>
-<footer id="footer">Ikke tilknyttet Bilbasen. Tryk på en model for at se annoncerne på bilbasen.dk.</footer>
+<footer id="footer">Ikke tilknyttet Bilbasen.</footer>
 <script type="module" src="app.mjs"></script>
 </body>
 </html>

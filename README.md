@@ -61,8 +61,10 @@ has a JavaScript bot check), so the website works from a **snapshot**:
 
 - `scraper/scrape.mjs` opens Bilbasen's search pages in a headless Chromium (Playwright),
   reads listing cards and JSON-LD with the same extractor the app uses (`scraper/extract.js`),
-  and writes `site/data/listings.json`. By default it reads 100 pages (about 3,000 listings),
-  one at a time with pauses, then looks up a photo for models that have none.
+  and writes `site/data/listings.json`. It reads every result page (all ~27,000 listings),
+  one at a time with pauses, then looks up a photo for models that have none. It carries
+  over each listing's first-seen date and earlier price from the previous data, so the site
+  can mark new cars and price drops.
 - `site/` is a static page (`index.html`, `app.mjs`) that loads that file and filters and
   groups it instantly in the browser. `site/core.mjs` holds the parsing and grouping logic,
   shared by the scraper and the page (a port of the app's ListingParser/Aggregator).
@@ -70,9 +72,11 @@ has a JavaScript bot check), so the website works from a **snapshot**:
   default branch (reusing the published car data) and twice a day, when it also runs the scraper. If a scrape fails, the previously
   published data is kept.
 
-Limitations: the data is up to about 12 hours old and covers the first ~3,000 listings in
-Bilbasen's default order, not all of them. Bilbasen may block GitHub's servers. Filters
-on the site apply to the snapshot only.
+Site features: filters (incl. region), sorting, one card per model that opens to list its
+cars with direct links, favourites (stored in the browser), and "new"/"price drop" marks.
+
+Limitations: the data is up to about 12 hours old, and listings that change position while
+the ~1 hour scrape runs can be missed. Bilbasen may block GitHub's servers.
 
 Run locally: `cd scraper && npm install && npx playwright install chromium && MAX_PAGES=3 npm run scrape`,
 then serve `site/` with any static server. Tests: `cd scraper && npm test`.

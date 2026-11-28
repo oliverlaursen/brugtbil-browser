@@ -96,7 +96,8 @@ object Slugs {
     /** Compares slugs loosely so "id.3", "id-3" and "id3" match. */
     fun loose(s: String): String = s.lowercase().filter { it.isLetterOrDigit() }
 
-    private val generation = Regex("""^(i|ii|iii|iv|v|vi|vii|viii|ix|x|xi|mk\d+)$""")
+    // "i" and "x" are left out: they are real model names (Tesla Model X, Citroën ë-C4 X).
+    private val generation = Regex("""^(ii|iii|iv|v|vi|vii|viii|ix|xi|mk\d+)$""")
 
     /**
      * Strips trailing generation markers so "golf-viii", "golf-vii" and "golf" all become

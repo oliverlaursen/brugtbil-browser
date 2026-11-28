@@ -42,13 +42,42 @@ export const BRANDS = [
 
 export const loose = (s) => String(s || "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
-const GENERATION = /^(i|ii|iii|iv|v|vi|vii|viii|ix|x|xi|mk\d+)$/;
+// Roman generation numbers. "i" and "x" are left out: they are real model names
+// (Tesla Model X, Citroën ë-C4 X, BMW iX).
+const GENERATION = /^(ii|iii|iv|v|vi|vii|viii|ix|xi|mk\d+)$/;
 
 /** "golf-viii", "golf-vii" and "golf" all become "golf". At least one token is kept. */
 export function baseModel(slug) {
   const parts = String(slug).toLowerCase().split("-");
   while (parts.length > 1 && GENERATION.test(parts[parts.length - 1])) parts.pop();
   return parts.join("-");
+}
+
+/**
+ * The model a listing is grouped under. Besides merging generations (golf-vii/golf-viii)
+ * it merges engine variants that Bilbasen files as separate models:
+ * Mercedes "eqb250"/"eqb300" -> "eqb", "c220d" -> "c"; BMW "330e"/"320d" -> "3-serie".
+ */
+export function modelKey(make, model) {
+  const m = baseModel(model);
+  if (make === "mercedes" || make === "mercedes-benz") {
+    const x = /^([a-z]+)\d{2,3}[a-z]*\+?$/.exec(m);
+    if (x) return x[1];
+  }
+  if (make === "bmw") {
+    const x = /^(\d)\d{2}[a-z]*$/.exec(m);
+    if (x) return x[1] + "-serie";
+  }
+  return m;
+}
+
+/** Display name for a model key when the data file has none (see scraper names). */
+export function modelLabel(make, key) {
+  if (make === "mercedes" || make === "mercedes-benz") {
+    if (/^[a-z]$/.test(key)) return key.toUpperCase() + "-Klasse";
+    if (/^[a-z]{2,4}$/.test(key)) return key.toUpperCase();
+  }
+  return modelName(make, key);
 }
 
 export function prettify(slug) {
@@ -65,12 +94,15 @@ export function modelName(make, model) {
 
 // ---- Parsing (scraper side) -------------------------------------------------------
 
-const LISTING = /\/brugt\/bil\/([^/?#]+)\/([^/?#]+)\/(?:[^?#]*\/)?(\d{5,})\/?(?:[?#].*)?$/;
+const LISTING = /\/brugt\/bil\/([^/?#]+)\/([^/?#]+)\/(?:([^?#]*)\/)?(\d{5,})\/?(?:[?#].*)?$/;
 
 export function parseListingUrl(url) {
   const m = LISTING.exec(url || "");
-  return m ? { make: m[1].toLowerCase(), model: m[2].toLowerCase(), id: m[3] } : null;
+  return m ? { make: m[1].toLowerCase(), model: m[2].toLowerCase(), variantSlug: m[3] || "", id: m[4] } : null;
 }
+
+export const listingUrl = (l) =>
+  `https://www.bilbasen.dk/brugt/bil/${l.make}/${l.model}/${l.variantSlug ? l.variantSlug + "/" : ""}${l.id}`;
 
 const NUM = String.raw`\d{1,3}(?:[.\s]\d{3})+|\d+`;
 const priceRe = new RegExp(String.raw`(${NUM})\s*kr(?!\.?\s*(?:\/\s*md|pr\.?\s*md|\/\s*måned|om måneden))`, "gi");
@@ -132,9 +164,16 @@ export function fromCard(card) {
   const text = String(card.text || "").replace(/ /g, " ");
   const all = (card.title || "") + "\n" + text;
   const images = card.images || [];
+  const title = String(card.title || "").split("\n").map((s) => s.trim()).find(Boolean) || "";
+  const lines = text.split("\n").map((s) => s.trim()).filter(Boolean);
+  // Line 2 is the variant ("77 Pro Performance 5d") unless the card repeats the title there.
+  const variant = lines[1] && lines[1] !== title && !/\d\s*kr\b/i.test(lines[1]) ? lines[1] : "";
+  // The location is the last "City, Region" line.
+  const loc = [...lines].reverse().map((x) => /^([^,\d][^,]{1,40}), ([^,\d][^,]{2,40})$/.exec(x)).find(Boolean);
   return {
-    id: u.id, make: u.make, model: u.model,
-    title: String(card.title || "").split("\n").map((s) => s.trim()).find(Boolean) || "",
+    id: u.id, make: u.make, model: u.model, variantSlug: u.variantSlug, variant,
+    city: loc ? loc[1] : null, region: loc ? loc[2] : null,
+    title,
     price: parsePrice(text), year: parseYear(text), km: parseKm(text), range: parseRange(text),
     fuel: parseFuel(all), gear: parseGear(all),
     img: images.find((x) => /^http/.test(x) && !isSvg(x)) || null,
@@ -159,7 +198,8 @@ export function fromJsonLd(block) {
       const first = imgs.map((i) => (typeof i === "string" ? i : i?.url)).find(Boolean);
       const price = offers?.price ?? e.price;
       out.push({
-        id: u.id, make: u.make, model: u.model, title: e.name || "",
+        id: u.id, make: u.make, model: u.model, variantSlug: u.variantSlug, variant: "",
+        city: null, region: null, title: e.name || "",
         price: price != null ? toInt(String(price).split(",")[0]) : null,
         year: null, km: null, range: null,
         fuel: e.fuelType ? parseFuel(e.fuelType) : null,
@@ -201,7 +241,8 @@ export const hasRealPhoto = (l) => !!l.img && l.imgCount >= 2 && !isSvg(l.img);
 
 export function matches(l, f) {
   if (f.brand && loose(l.make) !== loose(f.brand)) return false;
-  if (f.model && loose(baseModel(l.model)) !== loose(f.model)) return false;
+  if (f.model && modelKey(l.make, l.model) !== f.model) return false;
+  if (f.regions?.length && !f.regions.includes(l.region)) return false;
   const lo = (v, min) => min == null || (v != null && v >= min);
   const hi = (v, max) => max == null || (v != null && v <= max);
   if (!lo(l.year, f.yearFrom) || !hi(l.year, f.yearTo)) return false;
@@ -216,11 +257,11 @@ export function matches(l, f) {
 const minMax = (xs) => (xs.length ? [Math.min(...xs), Math.max(...xs)] : [null, null]);
 
 /** One row per make + model (generations merged), most listings first. */
-export function group(listings, f = {}, modelPhotos = {}) {
+export function group(listings, f = {}, modelPhotos = {}, names = {}) {
   const groups = new Map();
   for (const l of listings) {
     if (l.price == null || !matches(l, f)) continue;
-    const key = l.make + "/" + baseModel(l.model);
+    const key = l.make + "/" + modelKey(l.make, l.model);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(l);
   }
@@ -232,7 +273,8 @@ export function group(listings, f = {}, modelPhotos = {}) {
     const [minKm, maxKm] = minMax(items.map((l) => l.km).filter((v) => v != null));
     const [minRange, maxRange] = minMax(items.map((l) => l.range).filter((v) => v != null));
     return {
-      key, make, model, name: brandName(make) + " " + modelName(make, model),
+      key, make, model, name: names[key] ?? brandName(make) + " " + modelLabel(make, model),
+      items: items.slice().sort((a, b) => a.price - b.price),
       count: items.length, minPrice, maxPrice, minYear, maxYear, minKm, maxKm, minRange, maxRange,
       img: good ?? modelPhotos[key] ?? items.map((l) => l.img).find((u) => u && !isSvg(u)) ?? null,
       fuels: [...new Set(items.map((l) => l.fuel).filter(Boolean))].sort(),
@@ -240,3 +282,83 @@ export function group(listings, f = {}, modelPhotos = {}) {
     };
   }).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "da"));
 }
+
+// ---- Data file (written by the scraper, read by the website) -----------------------
+
+const IMG_PREFIX = "https://billeder.bilbasen.dk/bilinfo/";
+const packImg = (u) => (u && u.startsWith(IMG_PREFIX) ? "@" + u.slice(IMG_PREFIX.length) : u);
+const unpackImg = (u) => (u && u[0] === "@" ? IMG_PREFIX + u.slice(1) : u);
+
+// Column order of a row in data/listings.json (version 2).
+export const COLUMNS = ["id", "make", "model", "variantSlug", "variant", "price", "year", "km", "range",
+  "fuel", "gear", "img", "imgCount", "city", "region", "firstSeen", "prevPrice", "priceDropped"];
+
+export function toRow(l) {
+  return COLUMNS.map((c) => (c === "img" ? packImg(l.img) : l[c] ?? null));
+}
+
+export function fromRows(data) {
+  if (data.version !== 2) { // version 1: [id, make, model, price, year, km, range, fuel, gear, img, imgCount]
+    return data.rows.map(([id, make, model, price, year, km, range, fuel, gear, img, imgCount]) =>
+      ({ id, make, model, variantSlug: "", variant: "", price, year, km, range, fuel, gear, img, imgCount,
+         city: null, region: null, firstSeen: null, prevPrice: null, priceDropped: null }));
+  }
+  return data.rows.map((r) => {
+    const l = {};
+    COLUMNS.forEach((c, i) => (l[c] = r[i]));
+    l.img = unpackImg(l.img);
+    return l;
+  });
+}
+
+/**
+ * Carries history over from the previous data file: when a listing was first seen,
+ * and its last higher price if the price has dropped. [today] is "YYYY-MM-DD".
+ * Without a previous file nothing counts as new (it would all be "new" on day one).
+ */
+export function withHistory(listings, previous, today) {
+  const prev = new Map((previous || []).map((l) => [l.id, l]));
+  return listings.map((l) => {
+    const p = prev.get(l.id);
+    if (!p) return { ...l, firstSeen: previous?.length ? today : null, prevPrice: null, priceDropped: null };
+    const dropped = p.price != null && l.price != null && l.price < p.price;
+    return {
+      ...l,
+      firstSeen: p.firstSeen ?? null,
+      prevPrice: dropped ? p.price : l.price === p.price ? p.prevPrice ?? null : null,
+      priceDropped: dropped ? today : l.price === p.price ? p.priceDropped ?? null : null,
+    };
+  });
+}
+
+/**
+ * Display names per model key, from the listing titles Bilbasen shows ("VW ID.4",
+ * "Citroën ë-C4 X"). Merged models (Mercedes EQB250/EQB300, BMW 320d/330e) and titles
+ * with a generation ("VW Golf VIII") get a name without the variant.
+ */
+export function modelNames(listings) {
+  const titles = new Map();
+  const merged = new Set(); // keys that merge different engine variants
+  for (const l of listings) {
+    const k = modelKey(l.make, l.model);
+    if (k !== baseModel(l.model)) merged.add(l.make + "/" + k);
+    if (!l.title) continue;
+    const key = l.make + "/" + k;
+    if (!titles.has(key)) titles.set(key, new Map());
+    const t = titles.get(key);
+    t.set(l.title, (t.get(l.title) || 0) + 1);
+  }
+  const names = {};
+  for (const [key, t] of titles) {
+    const [make, model] = key.split("/");
+    if (merged.has(key)) { names[key] = brandName(make) + " " + modelLabel(make, model); continue; }
+    const best = [...t].sort((a, b) => b[1] - a[1])[0][0];
+    names[key] = best.split(" ").filter((w, i, a) => !(i === a.length - 1 && a.length > 2 && GENERATION.test(w.toLowerCase()))).join(" ");
+  }
+  return names;
+}
+
+export const isNew = (l, today, days = 3) =>
+  !!l.firstSeen && (Date.parse(today) - Date.parse(l.firstSeen)) / 864e5 < days;
+export const isDrop = (l, today, days = 7) =>
+  !!l.priceDropped && (Date.parse(today) - Date.parse(l.priceDropped)) / 864e5 < days;

@@ -1,4 +1,4 @@
-import { group, brandName, modelName, baseModel, FUELS, GEARS } from "./core.mjs";
+import { group, brandName, modelKey, modelLabel, listingUrl, fromRows, isNew, isDrop, FUELS, GEARS } from "./core.mjs";
 
 const PAGE = 60; // model rows rendered at a time
 const nf = new Intl.NumberFormat("da-DK");
@@ -10,7 +10,25 @@ const form = $("#filters");
 
 let listings = [];
 let modelPhotos = {};
+let names = {};
 let shown = PAGE;
+const today = new Date().toISOString().slice(0, 10);
+const expanded = new Map(); // model key -> number of cars shown in its open list
+const CARS = 10; // cars shown when a model is opened
+
+// ---- Favourites (kept in this browser) -------------------------------------------
+
+const favs = (() => {
+  let s = { cars: [], models: [] };
+  try { s = { ...s, ...JSON.parse(localStorage.getItem("favs") || "{}") }; } catch {}
+  const cars = new Set(s.cars), models = new Set(s.models);
+  const save = () => { try { localStorage.setItem("favs", JSON.stringify({ cars: [...cars], models: [...models] })); } catch {} };
+  return {
+    car: (id) => cars.has(id), model: (key) => models.has(key),
+    toggleCar: (id) => { cars.has(id) ? cars.delete(id) : cars.add(id); save(); },
+    toggleModel: (key) => { models.has(key) ? models.delete(key) : models.add(key); save(); },
+  };
+})();
 
 // ---- Sorting ----------------------------------------------------------------------------
 
@@ -68,13 +86,17 @@ function chip(container, type, name, value, label) {
   container.append(l);
 }
 Object.entries(FUELS).forEach(([v, label]) => chip($("#fuels"), "checkbox", "fuel", v, label));
+const ONLY = { fav: "★ Favoritter", new: "Nye (3 dage)", drop: "Prisfald (7 dage)" };
+Object.entries(ONLY).forEach(([v, label]) => chip($("#only"), "checkbox", "only", v, label));
 chip($("#gears"), "radio", "gear", "", "Alle");
 Object.entries(GEARS).forEach(([v, label]) => chip($("#gears"), "radio", "gear", v, label));
 
 function readForm() {
   const f = { brand: form.brand.value, model: form.model.value,
               fuels: [...form.querySelectorAll("[name=fuel]:checked")].map((i) => i.value),
-              gear: form.querySelector("[name=gear]:checked")?.value || "" };
+              gear: form.querySelector("[name=gear]:checked")?.value || "",
+              regions: [...form.querySelectorAll("[name=region]:checked")].map((i) => i.value),
+              only: [...form.querySelectorAll("[name=only]:checked")].map((i) => i.value) };
   for (const k of NUMBERS) {
     const v = parseInt(form[k].value.replace(/\D/g, ""), 10);
     f[k] = Number.isFinite(v) ? v : null;
@@ -89,6 +111,8 @@ function writeUrl(f) {
   for (const k of NUMBERS) if (f[k] != null) q.set(k, f[k]);
   if (f.fuels.length) q.set("fuel", f.fuels.join(","));
   if (f.gear) q.set("gear", f.gear);
+  if (f.regions.length) q.set("omraade", f.regions.join("|"));
+  if (f.only.length) q.set("vis", f.only.join(","));
   if (sortSelect.value !== "count") q.set("sort", sortSelect.value);
   history.replaceState(null, "", q.toString() ? "?" + q : location.pathname);
 }
@@ -102,6 +126,10 @@ function readUrl() {
   const fuels = (q.get("fuel") || "").split(",");
   form.querySelectorAll("[name=fuel]").forEach((i) => (i.checked = fuels.includes(i.value)));
   sortSelect.value = q.get("sort") in SORTS ? q.get("sort") : "count";
+  const regions = (q.get("omraade") || "").split("|");
+  form.querySelectorAll("[name=region]").forEach((i) => (i.checked = regions.includes(i.value)));
+  const only = (q.get("vis") || "").split(",");
+  form.querySelectorAll("[name=only]").forEach((i) => (i.checked = only.includes(i.value)));
   const gear = q.get("gear") || "";
   form.querySelectorAll("[name=gear]").forEach((i) => (i.checked = i.value === gear));
 }
@@ -127,11 +155,27 @@ function fillModels() {
   form.model.disabled = !make;
   const counts = new Map();
   for (const l of listings) if (l.make === make) {
-    const m = baseModel(l.model);
+    const m = modelKey(l.make, l.model);
     counts.set(m, (counts.get(m) || 0) + 1);
   }
-  options(form.model, [...counts].map(([m, n]) => [m, `${modelName(make, m)} (${n})`])
+  // Show the model part of the display name ("VW ID.4" -> "ID.4").
+  const label = (m) => {
+    const full = names[`${make}/${m}`];
+    const parts = full?.split(" ");
+    return parts && parts.length > 1 ? parts.slice(full.startsWith("Land Rover") || full.startsWith("Alfa Romeo") ? 2 : 1).join(" ") : modelLabel(make, m);
+  };
+  options(form.model, [...counts].map(([m, n]) => [m, `${label(m)} (${n})`])
     .sort((a, b) => a[1].localeCompare(b[1], "da")));
+}
+
+function fillRegions() {
+  const counts = new Map();
+  for (const l of listings) if (l.region) counts.set(l.region, (counts.get(l.region) || 0) + 1);
+  const box = $("#regions");
+  box.replaceChildren();
+  [...counts].sort((a, b) => a[0].localeCompare(b[0], "da"))
+    .forEach(([r, n]) => chip(box, "checkbox", "region", r, `${r} (${nf.format(n)})`));
+  box.closest("fieldset").hidden = counts.size === 0;
 }
 
 // ---- Results ------------------------------------------------------------------------
@@ -139,48 +183,141 @@ function fillModels() {
 const PLACEHOLDER = "data:image/svg+xml," + encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 40 40"><path fill="#8a80a0" d="M18.9 6c-.2-.6-.8-1-1.4-1h-11c-.7 0-1.2.4-1.4 1L3 12v8c0 .6.4 1 1 1h1c.6 0 1-.4 1-1v-1h12v1c0 .6.4 1 1 1h1c.6 0 1-.4 1-1v-8l-2.1-6zM6.5 16c-.8 0-1.5-.7-1.5-1.5S5.7 13 6.5 13s1.5.7 1.5 1.5S7.3 16 6.5 16zm11 0c-.8 0-1.5-.7-1.5-1.5s.7-1.5 1.5-1.5 1.5.7 1.5 1.5-.7 1.5-1.5 1.5zM5 11l1.5-4.5h11L19 11H5z"/></svg>`);
 
-function card(g) {
-  const a = document.createElement("a");
-  a.className = "car";
-  a.href = g.url;
-  a.target = "_blank";
-  a.rel = "noopener";
-  const img = new Image(128, 96);
+function photo(src, w, h) {
+  const img = new Image(w, h);
   img.className = "photo";
   img.alt = "";
   img.loading = "lazy";
   img.referrerPolicy = "no-referrer";
-  img.src = g.img || PLACEHOLDER;
+  img.src = src || PLACEHOLDER;
   img.onerror = () => { img.onerror = null; img.src = PLACEHOLDER; };
-  const body = document.createElement("div");
-  const h = document.createElement("h2");
-  h.textContent = g.name;
-  const p = document.createElement("p");
-  p.className = "price";
-  p.textContent = span(g.minPrice, g.maxPrice, kr);
-  const d = document.createElement("p");
-  d.className = "details";
-  d.textContent = [
-    `${g.count} ${g.count === 1 ? "bil" : "biler"}`,
-    span(g.minYear, g.maxYear, String),
-    span(g.minKm, g.maxKm, km),
-    g.fuels.map((f) => FUELS[f]).join("/") || null,
-    g.minRange != null ? span(g.minRange, g.maxRange, km) + " rækkevidde" : null,
-  ].filter(Boolean).join(" · ");
-  body.append(h, p, d);
-  a.append(img, body);
-  return a;
+  return img;
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function starButton(on, label, onToggle) {
+  const b = el("button", "star", on ? "★" : "☆");
+  b.type = "button";
+  b.setAttribute("aria-pressed", String(on));
+  b.setAttribute("aria-label", label);
+  b.title = label;
+  b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    onToggle();
+    const now = b.getAttribute("aria-pressed") !== "true";
+    b.setAttribute("aria-pressed", String(now));
+    b.textContent = now ? "★" : "☆";
+    if (readForm().only.includes("fav")) render();
+  });
+  return b;
+}
+
+function badges(nNew, nDrop, one) {
+  const box = el("span", "badges");
+  if (nNew) box.append(el("span", "badge new", one ? "Ny" : `${nNew} ${nNew === 1 ? "ny" : "nye"}`));
+  if (nDrop) box.append(el("span", "badge drop", one ? "Prisfald" : `${nDrop} prisfald`));
+  return nNew || nDrop ? box : null;
+}
+
+function carRow(l) {
+  const li = el("li");
+  const price = el("span", "p", kr(l.price));
+  if (isDrop(l, today) && l.prevPrice) price.append(el("s", null, kr(l.prevPrice)));
+  const info = el("span", "info", [
+    l.year, l.km != null ? km(l.km) : null, l.variant || null,
+    l.range ? km(l.range) + " rækkevidde" : null, l.city,
+  ].filter(Boolean).join(" · "));
+  const b = badges(isNew(l, today), isDrop(l, today), true);
+  if (b) info.append(b);
+  const a = el("a", null, "Se annonce ↗");
+  a.href = listingUrl(l);
+  a.target = "_blank";
+  a.rel = "noopener";
+  li.append(price, a, starButton(favs.car(l.id), "Gem bil som favorit", () => favs.toggleCar(l.id)), info);
+  return li;
+}
+
+function card(g) {
+  const art = el("article", "car");
+  const head = el("div", "head");
+  head.tabIndex = 0;
+  head.setAttribute("role", "button");
+  head.setAttribute("aria-expanded", String(expanded.has(g.key)));
+  const body = el("div");
+  body.append(
+    el("h2", null, g.name),
+    el("p", "price", span(g.minPrice, g.maxPrice, kr)),
+    el("p", "details", [
+      `${g.count} ${g.count === 1 ? "bil" : "biler"}`,
+      span(g.minYear, g.maxYear, String),
+      span(g.minKm, g.maxKm, km),
+      g.fuels.map((f) => FUELS[f]).join("/") || null,
+      g.minRange != null ? span(g.minRange, g.maxRange, km) + " rækkevidde" : null,
+    ].filter(Boolean).join(" · ")),
+  );
+  const b = badges(g.items.filter((l) => isNew(l, today)).length, g.items.filter((l) => isDrop(l, today)).length);
+  if (b) body.append(b);
+  head.append(photo(g.img, 128, 96), body,
+    starButton(favs.model(g.key), "Gem model som favorit", () => favs.toggleModel(g.key)));
+  const toggle = () => {
+    if (expanded.has(g.key)) expanded.delete(g.key); else expanded.set(g.key, CARS);
+    art.replaceWith(card(g));
+  };
+  head.addEventListener("click", toggle);
+  head.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
+  art.append(head);
+
+  if (expanded.has(g.key)) {
+    art.classList.add("open");
+    const n = expanded.get(g.key);
+    const list = el("ul", "cars");
+    list.append(...g.items.slice(0, n).map(carRow));
+    const foot = el("div", "carsfoot");
+    if (g.items.length > n) {
+      const more = el("button", null, `Vis alle ${g.items.length} biler`);
+      more.type = "button";
+      more.addEventListener("click", () => { expanded.set(g.key, Infinity); art.replaceWith(card(g)); });
+      foot.append(more);
+    } else foot.append(el("span"));
+    const all = el("a", null, "Alle annoncer for modellen på Bilbasen ↗");
+    all.href = g.url;
+    all.target = "_blank";
+    all.rel = "noopener";
+    foot.append(all);
+    art.append(list, foot);
+  }
+  return art;
+}
+
+/** "Vis kun" filters that need this browser's favourites or today's date. */
+function onlyFilter(only) {
+  if (!only.length) return listings;
+  return listings.filter((l) =>
+    (!only.includes("fav") || favs.car(l.id) || favs.model(`${l.make}/${modelKey(l.make, l.model)}`))
+    && (!only.includes("new") || isNew(l, today))
+    && (!only.includes("drop") || isDrop(l, today)));
 }
 
 function render() {
   const f = readForm();
   writeUrl(f);
-  const groups = sortGroups(group(listings, f, modelPhotos));
+  const groups = sortGroups(group(onlyFilter(f.only), f, modelPhotos, names));
   const matching = groups.reduce((n, g) => n + g.count, 0);
   $("#summary").textContent = `${nf.format(groups.length)} modeller · ${nf.format(matching)} af ${nf.format(listings.length)} annoncer matcher`;
   const list = $("#results");
   list.replaceChildren(...groups.slice(0, shown).map(card));
-  if (!groups.length) list.innerHTML = `<p class="empty">Ingen biler matcher filtrene.</p>`;
+  if (!groups.length) {
+    list.innerHTML = `<p class="empty"></p>`;
+    list.firstChild.textContent = f.only.includes("fav")
+      ? "Ingen favoritter matcher. Tryk på ☆ ved en model eller bil for at gemme den."
+      : "Ingen biler matcher filtrene.";
+  }
   $("#more").hidden = groups.length <= shown;
 }
 
@@ -189,6 +326,7 @@ function render() {
 let timer;
 form.addEventListener("input", (e) => {
   if (e.target === form.brand) fillModels();
+  if (e.target.name !== "only") expanded.clear();
   if (GROUPED.has(e.target.name)) regroup(e.target);
   shown = PAGE;
   clearTimeout(timer);
@@ -212,12 +350,13 @@ try {
   if (!res.ok) throw new Error(res.status);
   const data = await res.json();
   modelPhotos = data.modelPhotos || {};
-  listings = data.rows.map(([id, make, model, price, year, km, range, fuel, gear, img, imgCount]) =>
-    ({ id, make, model, price, year, km, range, fuel, gear, img, imgCount }));
+  names = data.names || {};
+  listings = fromRows(data);
   const when = new Date(data.updated).toLocaleString("da-DK", { dateStyle: "medium", timeStyle: "short" });
   $("#footer").textContent = `${nf.format(listings.length)} annoncer hentet fra bilbasen.dk ${when}. `
-    + "Ikke tilknyttet Bilbasen. Tryk på en model for at se annoncerne på bilbasen.dk.";
+    + "Ikke tilknyttet Bilbasen. Tryk på en model for at se bilerne.";
   fillBrands();
+  fillRegions();
   readUrl();
   render();
 } catch (e) {
