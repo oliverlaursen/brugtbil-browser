@@ -1,4 +1,4 @@
-import { group, brandName, modelKey, modelLabel, listingUrl, fromRows, isNew, isDrop, FUELS, GEARS } from "./core.mjs";
+import { group, matches, brandName, modelKey, modelLabel, listingUrl, fromRows, isNew, isDrop, FUELS, GEARS } from "./core.mjs";
 
 const PAGE = 60; // model rows rendered at a time
 const nf = new Intl.NumberFormat("da-DK");
@@ -142,40 +142,66 @@ function options(select, entries) {
   select.value = entries.some(([v]) => v === keep) ? keep : "";
 }
 
-function fillBrands() {
-  const counts = new Map();
-  for (const l of listings) counts.set(l.make, (counts.get(l.make) || 0) + 1);
-  const brands = [...counts].map(([m, n]) => [m, `${brandName(m)} (${n})`])
-    .sort((a, b) => a[1].localeCompare(b[1], "da"));
-  options(form.brand, brands);
+/**
+ * Counts shown next to each brand, model and region, for the current filters. Each list is
+ * counted with every filter except its own, so it shows what choosing another option would
+ * give. Models are counted within the chosen brand.
+ */
+function counts(f) {
+  const brands = new Map(), models = new Map(), regions = new Map();
+  const rest = { ...f, brand: "", model: "", regions: [] };
+  const inc = (m, k) => m.set(k, (m.get(k) || 0) + 1);
+  for (const l of onlyFilter(f.only)) {
+    if (l.price == null || !matches(l, rest)) continue;
+    const region = !f.regions.length || f.regions.includes(l.region);
+    const brand = !f.brand || l.make === f.brand;
+    const key = modelKey(l.make, l.model);
+    const model = !f.model || key === f.model;
+    if (region) inc(brands, l.make);
+    if (region && brand) inc(models, key);
+    if (brand && model && l.region) inc(regions, l.region);
+  }
+  return { brands, models, regions };
 }
 
-function fillModels() {
+let allBrands = [];
+let allRegions = [];
+
+function fillBrands(c) {
+  options(form.brand, allBrands.map((m) => [m, `${brandName(m)} (${nf.format(c?.brands.get(m) || 0)})`]));
+}
+
+function modelLabel2(make, m) {
+  // The model part of the display name ("VW ID.4" -> "ID.4").
+  const full = names[`${make}/${m}`];
+  const parts = full?.split(" ");
+  return parts && parts.length > 1 ? parts.slice(full.startsWith("Land Rover") || full.startsWith("Alfa Romeo") ? 2 : 1).join(" ") : modelLabel(make, m);
+}
+
+function fillModels(c) {
   const make = form.brand.value;
   form.model.disabled = !make;
-  const counts = new Map();
-  for (const l of listings) if (l.make === make) {
-    const m = modelKey(l.make, l.model);
-    counts.set(m, (counts.get(m) || 0) + 1);
-  }
-  // Show the model part of the display name ("VW ID.4" -> "ID.4").
-  const label = (m) => {
-    const full = names[`${make}/${m}`];
-    const parts = full?.split(" ");
-    return parts && parts.length > 1 ? parts.slice(full.startsWith("Land Rover") || full.startsWith("Alfa Romeo") ? 2 : 1).join(" ") : modelLabel(make, m);
-  };
-  options(form.model, [...counts].map(([m, n]) => [m, `${label(m)} (${n})`])
-    .sort((a, b) => a[1].localeCompare(b[1], "da")));
+  const keys = [...new Set(listings.filter((l) => l.make === make).map((l) => modelKey(l.make, l.model)))];
+  options(form.model, keys.map((m) => [m, modelLabel2(make, m), c ? c.models.get(m) || 0 : null])
+    .sort((a, b) => a[1].localeCompare(b[1], "da"))
+    .map(([m, label, n]) => [m, n == null ? label : `${label} (${nf.format(n)})`]));
 }
 
 function fillRegions() {
-  const counts = new Map();
-  for (const l of listings) if (l.region) counts.set(l.region, (counts.get(l.region) || 0) + 1);
   const box = $("#regions");
   box.replaceChildren();
-  [...counts].sort((a, b) => a[0].localeCompare(b[0], "da"))
-    .forEach(([r, n]) => chip(box, "checkbox", "region", r, `${r} (${nf.format(n)})`));
-  box.closest("fieldset").hidden = counts.size === 0;
+  allRegions.forEach((r) => chip(box, "checkbox", "region", r, r));
+  box.closest("fieldset").hidden = allRegions.length === 0;
+}
+
+/** Updates the numbers in the brand, model and region lists without losing what is chosen. */
+function updateCounts(f) {
+  const c = counts(f);
+  fillBrands(c);
+  fillModels(c);
+  form.querySelectorAll("[name=region]").forEach((i) => {
+    i.nextElementSibling.textContent = `${i.value} (${nf.format(c.regions.get(i.value) || 0)})`;
+  });
 }
 
 // ---- Results ------------------------------------------------------------------------
@@ -307,6 +333,7 @@ function onlyFilter(only) {
 function render() {
   const f = readForm();
   writeUrl(f);
+  updateCounts(f);
   const groups = sortGroups(group(onlyFilter(f.only), f, modelPhotos, names));
   const matching = groups.reduce((n, g) => n + g.count, 0);
   $("#summary").textContent = `${nf.format(groups.length)} modeller · ${nf.format(matching)} af ${nf.format(listings.length)} annoncer matcher`;
@@ -355,6 +382,8 @@ try {
   const when = new Date(data.updated).toLocaleString("da-DK", { dateStyle: "medium", timeStyle: "short" });
   $("#footer").textContent = `${nf.format(listings.length)} annoncer hentet fra bilbasen.dk ${when}. `
     + "Ikke tilknyttet Bilbasen. Tryk på en model for at se bilerne.";
+  allBrands = [...new Set(listings.map((l) => l.make))].sort((a, b) => brandName(a).localeCompare(brandName(b), "da"));
+  allRegions = [...new Set(listings.map((l) => l.region).filter(Boolean))].sort((a, b) => a.localeCompare(b, "da"));
   fillBrands();
   fillRegions();
   readUrl();
