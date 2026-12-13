@@ -26,7 +26,10 @@
   .layout { max-width: 1180px; margin: 0 auto; padding: 8px 16px 48px; display: grid;
             grid-template-columns: 300px 1fr; gap: 24px; align-items: start; }
   form { background: var(--surface); border-radius: 16px; padding: 16px; display: grid; gap: 12px;
-         position: sticky; top: 12px; }
+         position: sticky; top: 12px;
+         /* Never taller than the screen (landscape phones/tablets): the filters scroll on their own. */
+         max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px);
+         overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
   label { display: grid; gap: 4px; font-size: .82rem; color: var(--muted); }
   input, select { font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--border);
                   border-radius: 8px; padding: 9px 10px; width: 100%; min-width: 0; }
@@ -89,7 +92,7 @@
   #toggle { display: none; }
   @media (max-width: 760px) {
     .layout { grid-template-columns: 1fr; gap: 12px; }
-    form { position: static; }
+    form { position: static; max-height: none; overflow: visible; }
     form.collapsed > :not(#toggleRow) { display: none; }
     #toggle { display: inline-block; }
     #results { grid-template-columns: 1fr; }
