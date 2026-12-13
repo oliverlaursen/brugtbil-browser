@@ -238,6 +238,41 @@ export const expectedListings = (page) => (page.jsonld || []).reduce((n, b) => n
 /** A single "photo" is usually a dealer placeholder; Bilbasen's missing-photo icon is an svg. */
 export const hasRealPhoto = (l) => !!l.img && l.imgCount >= 2 && !isSvg(l.img);
 
+/** Straight-line distance in km between two { lat, lon } points. */
+export function distanceKm(a, b) {
+  const rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad, dLon = (b.lon - a.lon) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLon / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(h));
+}
+
+/**
+ * Postal code -> position, from the sellers in the data (average of each code's sellers).
+ * Bilbasen's own data, so no external lookup is needed.
+ */
+export function zipPositions(listings) {
+  const acc = new Map();
+  for (const l of listings) {
+    if (l.zip == null || l.lat == null || l.lon == null) continue;
+    const a = acc.get(l.zip) || { lat: 0, lon: 0, n: 0, city: l.city };
+    a.lat += l.lat; a.lon += l.lon; a.n++;
+    acc.set(l.zip, a);
+  }
+  const out = new Map();
+  for (const [zip, a] of acc) out.set(Number(zip), { lat: a.lat / a.n, lon: a.lon / a.n, city: a.city });
+  return out;
+}
+
+/** Position for a postal code: exact, or the nearest code in the data (Danish codes are grouped by area). */
+export function positionForZip(zips, zip) {
+  const z = Number(zip);
+  if (!Number.isFinite(z) || !zips.size) return null;
+  if (zips.has(z)) return { ...zips.get(z), zip: z, exact: true };
+  let best = null;
+  for (const k of zips.keys()) if (best == null || Math.abs(k - z) < Math.abs(best - z)) best = k;
+  return { ...zips.get(best), zip: best, exact: false };
+}
+
 export function matches(l, f) {
   if (f.brand && loose(l.make) !== loose(f.brand)) return false;
   if (f.model && modelKey(l.make, l.model) !== f.model) return false;
@@ -248,6 +283,7 @@ export function matches(l, f) {
   if (!lo(l.km, f.kmFrom) || !hi(l.km, f.kmTo)) return false;
   if (!lo(l.price, f.priceFrom) || !hi(l.price, f.priceTo)) return false;
   if (!lo(l.range, f.rangeFrom)) return false;
+  if (f.maxDist != null && (l.dist == null || l.dist > f.maxDist)) return false; // l.dist: set by the page
   if (f.fuels?.length && !f.fuels.includes(l.fuel)) return false;
   if (f.gear && l.gear !== f.gear) return false;
   return true;
@@ -271,10 +307,11 @@ export function group(listings, f = {}, modelPhotos = {}, names = {}) {
     const [minYear, maxYear] = minMax(items.map((l) => l.year).filter((v) => v != null));
     const [minKm, maxKm] = minMax(items.map((l) => l.km).filter((v) => v != null));
     const [minRange, maxRange] = minMax(items.map((l) => l.range).filter((v) => v != null));
+    const [minDist] = minMax(items.map((l) => l.dist).filter((v) => v != null));
     return {
       key, make, model, name: names[key] ?? brandName(make) + " " + modelLabel(make, model),
       items: items.slice().sort((a, b) => a.price - b.price),
-      count: items.length, minPrice, maxPrice, minYear, maxYear, minKm, maxKm, minRange, maxRange,
+      count: items.length, minPrice, maxPrice, minYear, maxYear, minKm, maxKm, minRange, maxRange, minDist,
       img: good ?? modelPhotos[key] ?? items.map((l) => l.img).find((u) => u && !isSvg(u)) ?? null,
       fuels: [...new Set(items.map((l) => l.fuel).filter(Boolean))].sort(),
       url: "https://www.bilbasen.dk/brugt/bil/" + make + "/" + items[0].model,
@@ -288,9 +325,10 @@ const IMG_PREFIX = "https://billeder.bilbasen.dk/bilinfo/";
 const packImg = (u) => (u && u.startsWith(IMG_PREFIX) ? "@" + u.slice(IMG_PREFIX.length) : u);
 const unpackImg = (u) => (u && u[0] === "@" ? IMG_PREFIX + u.slice(1) : u);
 
-// Column order of a row in data/listings.json (version 2).
+// Column order of a row in data/listings.json (version 2; lat/lon/zip added later, null in older files).
 export const COLUMNS = ["id", "make", "model", "variantSlug", "variant", "price", "year", "km", "range",
-  "fuel", "gear", "img", "imgCount", "city", "region", "firstSeen", "prevPrice", "priceDropped"];
+  "fuel", "gear", "img", "imgCount", "city", "region", "firstSeen", "prevPrice", "priceDropped",
+  "lat", "lon", "zip"];
 
 export function toRow(l) {
   return COLUMNS.map((c) => (c === "img" ? packImg(l.img) : l[c] ?? null));
@@ -307,7 +345,7 @@ export function fromRows(data) {
   }
   return data.rows.map((r) => {
     const l = {};
-    COLUMNS.forEach((c, i) => (l[c] = r[i]));
+    COLUMNS.forEach((c, i) => (l[c] = r[i] ?? null));
     l.img = unpackImg(l.img);
     return l;
   });
@@ -436,6 +474,10 @@ export function fromNextListing(n) {
     gear: parseGear(prop(n, "geartype") || "") ?? parseGear(detailText + "\n" + (n.variant || "")),
     img: pictures.find((x) => !isSvg(x)) ?? null, imgCount: pictures.length,
     city: n.location?.city ?? null, region: n.location?.region ?? null,
+    // Seller position, rounded to ~100 m, for the distance filter.
+    lat: typeof n.location?.lat === "number" ? Math.round(n.location.lat * 1000) / 1000 : null,
+    lon: typeof n.location?.lon === "number" ? Math.round(n.location.lon * 1000) / 1000 : null,
+    zip: n.location?.zipCode ?? null,
     // Bilbasen shows the earlier price of a reduced car; history fills in when it dropped.
     originalPrice: original != null && price != null && original > price ? original : null,
   };

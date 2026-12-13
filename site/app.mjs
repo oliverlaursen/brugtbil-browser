@@ -1,4 +1,4 @@
-import { group, matches, brandName, modelKey, modelLabel, listingUrl, fromRows, isNew, isDrop, FUELS, GEARS } from "./core.mjs";
+import { group, matches, distanceKm, zipPositions, positionForZip, brandName, modelKey, modelLabel, listingUrl, fromRows, isNew, isDrop, FUELS, GEARS } from "./core.mjs";
 
 const PAGE = 60; // model rows rendered at a time
 const nf = new Intl.NumberFormat("da-DK");
@@ -13,6 +13,44 @@ let modelPhotos = {};
 let names = {};
 let shown = PAGE;
 const today = new Date().toISOString().slice(0, 10);
+
+// ---- Distance to seller ------------------------------------------------------------
+
+let zips = new Map();      // postal code -> position (from the sellers in the data)
+let origin = null;         // { lat, lon, label } the distances are measured from
+const hint = (t) => { $("#distHint").textContent = t; };
+const distText = (d) => (d < 1 ? "under 1 km" : `${nf.format(Math.round(d))} km`);
+
+/** Sets where distances are measured from and gives every listing its distance (l.dist). */
+function setOrigin(o) {
+  origin = o;
+  for (const l of listings) l.dist = o && l.lat != null && l.lon != null ? distanceKm(o, l) : null;
+  hint(o ? `Afstand i luftlinje fra ${o.label}.` : "");
+}
+
+function originFromZip(value) {
+  const zip = String(value || "").replace(/\D/g, "");
+  if (zip.length !== 4) { if (origin?.fromZip) setOrigin(null); return; }
+  const p = positionForZip(zips, zip);
+  if (!p) return;
+  setOrigin({ lat: p.lat, lon: p.lon, fromZip: true,
+    label: p.exact ? `${zip} ${p.city ?? ""}`.trim() : `${zip} (nærmeste kendte postnummer: ${p.zip} ${p.city ?? ""})`.trim() });
+}
+
+$("#locate").addEventListener("click", () => {
+  if (!navigator.geolocation) { hint("Din browser kan ikke give din placering."); return; }
+  hint("Finder din placering…");
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      form.zip.value = "";
+      setOrigin({ lat: pos.coords.latitude, lon: pos.coords.longitude, label: "din placering" });
+      if (!form.maxDist.value) form.maxDist.value = "50";
+      shown = PAGE; render();
+    },
+    () => hint("Kunne ikke få din placering. Skriv dit postnummer i stedet."),
+    { maximumAge: 600000, timeout: 15000 },
+  );
+});
 const expanded = new Map(); // model key -> number of cars shown in its open list
 const CARS = 10; // cars shown when a model is opened
 
@@ -45,6 +83,7 @@ const SORTS = {
   "year-desc": by((g) => g.maxYear, -1),
   "km-asc": by((g) => g.minKm, 1),
   "range-desc": by((g) => g.maxRange, -1),
+  "dist-asc": by((g) => g.minDist, 1),
   "name": (a, b) => a.name.localeCompare(b.name, "da"),
 };
 const sortSelect = $("#sort");
@@ -96,7 +135,10 @@ function readForm() {
               fuels: [...form.querySelectorAll("[name=fuel]:checked")].map((i) => i.value),
               gear: form.querySelector("[name=gear]:checked")?.value || "",
               regions: [...form.querySelectorAll("[name=region]:checked")].map((i) => i.value),
-              only: [...form.querySelectorAll("[name=only]:checked")].map((i) => i.value) };
+              only: [...form.querySelectorAll("[name=only]:checked")].map((i) => i.value),
+              zip: form.zip.value.replace(/\D/g, ""),
+              // Only filters once there is somewhere to measure from.
+              maxDist: origin && form.maxDist.value ? parseInt(form.maxDist.value, 10) : null };
   for (const k of NUMBERS) {
     const v = parseInt(form[k].value.replace(/\D/g, ""), 10);
     f[k] = Number.isFinite(v) ? v : null;
@@ -113,6 +155,8 @@ function writeUrl(f) {
   if (f.gear) q.set("gear", f.gear);
   if (f.regions.length) q.set("omraade", f.regions.join("|"));
   if (f.only.length) q.set("vis", f.only.join(","));
+  if (f.zip) q.set("postnr", f.zip);
+  if (form.maxDist.value) q.set("afstand", form.maxDist.value);
   if (sortSelect.value !== "count") q.set("sort", sortSelect.value);
   history.replaceState(null, "", q.toString() ? "?" + q : location.pathname);
 }
@@ -128,6 +172,9 @@ function readUrl() {
   sortSelect.value = q.get("sort") in SORTS ? q.get("sort") : "count";
   const regions = (q.get("omraade") || "").split("|");
   form.querySelectorAll("[name=region]").forEach((i) => (i.checked = regions.includes(i.value)));
+  form.zip.value = (q.get("postnr") || "").replace(/\D/g, "").slice(0, 4);
+  form.maxDist.value = [...form.maxDist.options].some((o) => o.value === q.get("afstand")) ? q.get("afstand") : "";
+  originFromZip(form.zip.value);
   const only = (q.get("vis") || "").split(",");
   form.querySelectorAll("[name=only]").forEach((i) => (i.checked = only.includes(i.value)));
   const gear = q.get("gear") || "";
@@ -257,7 +304,8 @@ function carRow(l) {
   if (isDrop(l, today) && l.prevPrice) price.append(el("s", null, kr(l.prevPrice)));
   const info = el("span", "info", [
     l.year, l.km != null ? km(l.km) : null, l.variant || null,
-    l.range ? km(l.range) + " rækkevidde" : null, l.city,
+    l.range ? km(l.range) + " rækkevidde" : null,
+    l.city ? l.city + (l.dist != null ? ` (${distText(l.dist)})` : "") : null,
   ].filter(Boolean).join(" · "));
   const b = badges(isNew(l, today), isDrop(l, today), true);
   if (b) info.append(b);
@@ -285,6 +333,7 @@ function card(g) {
       span(g.minKm, g.maxKm, km),
       g.fuels.map((f) => FUELS[f]).join("/") || null,
       g.minRange != null ? span(g.minRange, g.maxRange, km) + " rækkevidde" : null,
+      g.minDist != null ? `nærmeste ${distText(g.minDist)} væk` : null,
     ].filter(Boolean).join(" · ")),
   );
   const b = badges(g.items.filter((l) => isNew(l, today)).length, g.items.filter((l) => isDrop(l, today)).length);
@@ -353,13 +402,14 @@ function render() {
 let timer;
 form.addEventListener("input", (e) => {
   if (e.target === form.brand) fillModels();
+  if (e.target === form.zip) originFromZip(form.zip.value);
   if (e.target.name !== "only") expanded.clear();
   if (GROUPED.has(e.target.name)) regroup(e.target);
   shown = PAGE;
   clearTimeout(timer);
   timer = setTimeout(render, e.target.tagName === "INPUT" && e.target.type !== "checkbox" && e.target.type !== "radio" ? 200 : 0);
 });
-form.addEventListener("reset", () => setTimeout(() => { fillModels(); shown = PAGE; render(); }));
+form.addEventListener("reset", () => setTimeout(() => { setOrigin(null); fillModels(); shown = PAGE; render(); }));
 form.addEventListener("submit", (e) => e.preventDefault());
 sortSelect.addEventListener("change", () => { shown = PAGE; render(); });
 $("#more").addEventListener("click", () => { shown += PAGE; render(); });
@@ -382,6 +432,12 @@ try {
   const when = new Date(data.updated).toLocaleString("da-DK", { dateStyle: "medium", timeStyle: "short" });
   $("#footer").textContent = `${nf.format(listings.length)} annoncer hentet fra bilbasen.dk ${when}. `
     + "Ikke tilknyttet Bilbasen. Tryk på en model for at se bilerne.";
+  zips = zipPositions(listings);
+  if (!zips.size) {
+    // Data from before seller positions were collected.
+    $("#distance").querySelectorAll("input, select, button").forEach((x) => (x.disabled = true));
+    hint("Afstand kommer med næste dataopdatering.");
+  }
   allBrands = [...new Set(listings.map((l) => l.make))].sort((a, b) => brandName(a).localeCompare(brandName(b), "da"));
   allRegions = [...new Set(listings.map((l) => l.region).filter(Boolean))].sort((a, b) => a.localeCompare(b, "da"));
   fillBrands();

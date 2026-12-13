@@ -134,3 +134,22 @@ test("brand address spellings", () => {
   assert.ok(makeSlugCandidates("Lynk & Co").includes("lynk_co"));
   assert.deepEqual(makeSlugCandidates("VW"), ["vw"]);
 });
+
+import { distanceKm, zipPositions, positionForZip, matches } from "../site/core.mjs";
+
+test("distance to seller", () => {
+  const cph = { lat: 55.676, lon: 12.568 }, aarhus = { lat: 56.157, lon: 10.211 };
+  assert.ok(Math.abs(distanceKm(cph, aarhus) - 157) < 3); // ~157 km in a straight line
+  const zips = zipPositions([
+    { zip: 8000, lat: 56.15, lon: 10.2, city: "Aarhus C" }, { zip: 8000, lat: 56.16, lon: 10.22, city: "Aarhus C" },
+    { zip: 5000, lat: 55.4, lon: 10.39, city: "Odense C" }, { zip: null, lat: 55, lon: 12 },
+  ]);
+  assert.equal(zips.size, 2);
+  assert.ok(Math.abs(zips.get(8000).lat - 56.155) < 1e-9);
+  assert.deepEqual([positionForZip(zips, "8000").exact, positionForZip(zips, "8210").zip], [true, 8000]);
+  const l = { make: "vw", model: "golf", price: 1, dist: 30 };
+  assert.ok(matches(l, { maxDist: 50 }) && !matches(l, { maxDist: 25 }) && !matches({ ...l, dist: null }, { maxDist: 50 }));
+  const n = fromNextListing({ externalId: 1, uri: "https://www.bilbasen.dk/brugt/bil/vw/golf/x/7000001",
+    location: { lat: 55.393906, lon: 10.356779, zipCode: 5200, city: "Odense V" } });
+  assert.deepEqual([n.lat, n.lon, n.zip], [55.394, 10.357, 5200]);
+});

@@ -9,9 +9,13 @@ the matching cars, cheapest first, with links to each listing on Bilbasen.
 
 ## Features
 - Filters: brand, model, year, km, price, fuel (petrol, diesel, electric, hybrid, plug-in),
-  gearbox, minimum electric range and region. Filters apply instantly and are kept in the URL,
-  so a search can be shared.
-- Sorting: most cars, lowest/highest price, newest year, fewest km, longest range, name.
+  gearbox, minimum electric range, region and distance to the seller. Filters apply instantly
+  and are kept in the URL, so a search can be shared.
+- Distance to seller: from your postal code (positioned from the sellers in the data) or your
+  browser's location (never put in the URL). Straight-line distance; cards show the nearest
+  seller and each car its distance.
+- Sorting: most cars, lowest/highest price, newest year, fewest km, longest range, nearest
+  seller, name.
 - Models are merged across generations and engine variants (Golf VII/VIII, Mercedes EQB250/
   EQB300, BMW 320d/330e), with names taken from Bilbasen's titles.
 - Favourite models and cars (stored in the browser).

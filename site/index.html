@@ -46,6 +46,8 @@
   .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px;
              flex-wrap: wrap; margin: 0 0 12px; }
   .summary { color: var(--muted); margin: 0; min-height: 1.4em; }
+  .hint { color: var(--muted); font-size: .8rem; margin: 6px 0 0; min-height: 1em; }
+  button.link { border: 0; padding: 6px 0 0; font-weight: 500; font-size: .88rem; border-radius: 0; }
   .sort { display: flex; align-items: center; gap: 8px; font-size: .88rem; }
   .sort select { width: auto; padding: 6px 8px; }
   #results { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 12px; }
@@ -123,6 +125,19 @@
     <label>Min. rækkevidde (km) <input name="rangeFrom" inputmode="numeric" placeholder="elbiler, fx 400"></label>
     <fieldset><legend>Gearkasse</legend><div class="chips" id="gears"></div></fieldset>
     <fieldset><legend>Område</legend><div class="chips" id="regions"></div></fieldset>
+    <fieldset id="distance"><legend>Afstand til sælger</legend>
+      <div class="pair">
+        <label>Dit postnummer <input name="zip" inputmode="numeric" maxlength="4" placeholder="fx 8000" autocomplete="postal-code"></label>
+        <label>Max afstand
+          <select name="maxDist">
+            <option value="">Alle</option><option value="10">10 km</option><option value="25">25 km</option>
+            <option value="50">50 km</option><option value="100">100 km</option><option value="200">200 km</option>
+          </select>
+        </label>
+      </div>
+      <button type="button" id="locate" class="link">📍 Brug min placering</button>
+      <p class="hint" id="distHint"></p>
+    </fieldset>
     <div><button type="reset">Nulstil</button></div>
   </form>
   <main>
@@ -136,6 +151,7 @@
           <option value="year-desc">Nyeste årgang</option>
           <option value="km-asc">Færrest km</option>
           <option value="range-desc">Længst rækkevidde</option>
+          <option value="dist-asc">Nærmeste sælger</option>
           <option value="name">Navn (A–Å)</option>
         </select>
       </label>
