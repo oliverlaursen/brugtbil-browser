@@ -23,7 +23,8 @@ the matching cars, cheapest first, with links to each listing on Bilbasen.
 
 ## How it works
 A web page can't read Bilbasen directly (browsers block cross-site reads, and Bilbasen has a
-JavaScript bot check), so the site works from a **snapshot** that is refreshed twice a day.
+JavaScript bot check), so the site works from a **snapshot**. Refreshes run by hand from the Actions tab
+(the twice-daily schedule is paused; see `.github/workflows/pages.yml`).
 
 - `scraper/scrape.mjs` passes Bilbasen's bot check once in a headless Chromium (Playwright),
   then downloads result pages as plain HTML with the browser's cookie and reads the listings
@@ -45,8 +46,8 @@ JavaScript bot check), so the site works from a **snapshot** that is refreshed t
   model grouping and filtering, shared with the scraper). It loads `data/listings.json` and
   does all filtering and grouping in the browser.
 - `.github/workflows/pages.yml` runs the tests and publishes the site to GitHub Pages. A push
-  reuses the published car data (live in ~2 minutes); the schedule (05:17 and 17:17 Danish
-  time) and manual runs also run the scraper. If a scrape fails, the previous data is kept.
+  reuses the published car data (live in ~2 minutes); manual runs ("Run workflow" in the
+  Actions tab) also run the scraper. The twice-daily schedule is paused. If a scrape fails, the previous data is kept.
 - `scraper/discover.mjs` and `discover2.mjs` (workflow `discover.yml`, run by hand) are the
   investigations behind these choices: how Bilbasen serves its data, page limits, sorting.
 

@@ -1,14 +1,15 @@
 name: Website (GitHub Pages)
 
 # Publishes the website (site/) with car data collected from Bilbasen by scraper/scrape.mjs.
-# Runs on every push to the default branch (reusing the published data) and twice a
-# day, or from the Actions tab, to refresh the data.
+# Runs on every push to the default branch (reusing the published data). Data refreshes
+# from Bilbasen run from the Actions tab ("Run workflow"); the schedule is paused.
 # One-time setup: repo Settings → Pages → Source: "GitHub Actions".
 on:
   push:
   workflow_dispatch:
-  schedule:
-    - cron: "17 4,16 * * *"
+  # Scheduled scraping is paused. To resume twice-daily data refreshes, add back:
+  # schedule:
+  #   - cron: "17 4,16 * * *"
 
 permissions:
   contents: read
