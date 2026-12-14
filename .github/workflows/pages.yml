@@ -37,7 +37,7 @@ jobs:
           curl -fsSL "${{ steps.pages.outputs.base_url }}/data/listings.json" -o site/data/listings.json \
             || echo "No published data yet"
       # A push (code/page change) reuses the published data so it goes live in ~2 min;
-      # the schedule and manual runs refresh the data from Bilbasen.
+      # manual runs (Actions tab) refresh the data from Bilbasen.
       - uses: actions/setup-node@v4
         with:
           node-version: 22
